@@ -733,3 +733,43 @@ Measured total through those per-session cutoffs: **24,331,555 input**, includin
 - **Spec findings:** (1) a Series-specific Disabled List cannot be set at creation; it is only copied from the Workspace list (#16 AC). (2) `POST /api/series/{id}/disabled` saves without the preview (#17 AC; the UI does use the preview). (3) The Remaining Pool and Violation diff for the preview is computed in the client, not by the Series service. (4) Scope creep: bans of a Disabled Character are rejected (BS-015 only covers picks), and the meaning of `allow` in validation changed (recorded as an ADR-0016 amendment). (5) Retired Characters count as Remaining but are never Available Now. (6) `next(...)` without a default in `propose_settings` returns a 500 instead of a refusal. (7) The BS-002/BS-004 engine tests use a team id that doesn't own the turn.
 - **Standards:** no documented-standard violation. Judgement calls: `api.py` re-reads `*.rules.yaml` by hand (duplicates `profiles.py`), and the multi-select and catalog-name lookup are repeated across the frontend. Also: the `seriesId` prop of `DisabledList` is unused, the rule-code list is kept in both `engine.py` and `App.tsx`, the preview diff in `SeriesSettings.tsx` is derived domain logic, and `create_app` keeps growing.
 - **Fixes:** none applied; awaiting the developer.
+
+## PR #38 review fixes and pre-merge review of PR #39 — 2026-11-28
+
+Task: fix the six findings from the PR #38 review and apply the developer's two rule decisions, test first, in a new PR from `dev` ([PR #39](https://github.com/thiagocamerato757/Nimbus/pull/39), branch `fix/pr38-review`). Also record the remaining smells in [#35](https://github.com/thiagocamerato757/Nimbus/issues/35#issuecomment-7243015980). From now on, review runs **before** merging.
+
+- **Roles:** the primary Claude Code agent wrote the tests and the fix. Two read-only subagents then ran the two-axis `code-review` on PR #39 before any merge.
+- **Time:** from 17:00:11Z to this record (about 31 minutes). This includes three full Python runs (about 3–3.5 min each) and one full Playwright run (3.4 min). The reviewers ran in parallel from 17:26:52Z; Standards took 86.1s.
+- **Usage:**
+  - Standards reviewer: 82,078 tokens, 7 tool calls.
+  - Spec reviewer: not yet reported when this was recorded.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Test first:**
+  - The new engine and API tests failed before the change, for the expected reasons: the `StopIteration` from `engine.py:669`; the missing `settings_impact`, `SeriesPool` and `ImpactViolation`; Retired Characters still Remaining; Disabled bans rejected under allow/warn; `CreateSeries` refusing `disabled_characters` as an extra field; the `/series/{id}/disabled` endpoints still answering 200; no `impact` in the preview.
+  - The new `disabled-lists.spec.ts` journey failed against the `dev` frontend (element not found) and passed with the change.
+  - The override tests for allowed duplicates passed straight away. That confirms they were already overridable Game Rules; nothing changed there.
+  - The rewritten BS-002/BS-004 engine tests also passed straight away, as expected for a test-only fix.
+- **Unplanned fixes:**
+  - The first version of the new duplicate and Retired engine tests was messy. It was rewritten around a new `next_entry` fixture before running.
+  - Importing `hypothesis.settings` shadowed local names; it was renamed to `hypothesis_settings`.
+  - The version-guard test used the removed endpoint to make its competing edit; it was pointed at `/settings` with the same assertions.
+  - `git diff --check` flagged blank lines at the end of three docs; they were removed.
+  - The first HTTPS push failed for lack of a Git credential helper. The retry with `gh auth git-credential` succeeded.
+- **Validation:**
+  - Python: 394 tests passed (baseline 367).
+  - Playwright: 31 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy (strict), Ruff and `git diff --check` are clean.
+- **Claude review of PR #39: completed before merge, changes requested. The stopping rule applies, so the PR is not merged and the branch is kept.**
+  - **Standards:** no documented-standard violation.
+    - Wording: CONTEXT.md says "retirement" instead of the glossary term "Retired Character", and the ADR 0013 amendment mixes two decisions under one heading.
+    - Smells: the `banning_locked` reject/warn cascade is repeated for `wasted_ban` and `disabled_character`; `_series_remaining` repeats `derive_player_pool`'s set subtraction; the `owner` map is copied in three test fixtures; `before`/`after` views are still returned but unused by the UI.
+    - Naming: `number`/`following` would read better as `game_number`/`next_game_number`.
+    - Placement: `SeriesPool`/`RemainingChange` share fields, and `series_pools` defines "the Players of a Series" in the HTTP layer.
+  - **Spec:**
+    - (1) No test runs `settings_impact` for a Fearless change at either seam (BS-013 "proposes a different Fearless Variant"). The reviewer confirmed the behaviour with a scratch check.
+    - (2) Under allow, a Team banning a Character twice, or banning one already picked, is still silent. ADR 0016 limits "same-Team repeats" to picks, which is an interpretation for the developer to confirm.
+    - (3) Remaining is measured after every recorded Game, including the one in progress, and the Players are Lineup plus current Roster. Both are interpretations of "every Player".
+    - (4) Unrequested changes: `DraftState.disabled_characters` became `unavailable` (API shape); `CharacterMultiSelect` fixes a #35 smell; the #35 note goes past the stated decision by also deriving the UI's overridable-rule list from the response.
+- **Fixes after review:** none yet; awaiting the developer.
