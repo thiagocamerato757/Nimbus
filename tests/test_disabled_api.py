@@ -198,3 +198,62 @@ def test_retired_character_leaves_remaining_and_correction_can_pick_it(tmp_path)
         corrected = client.post(base + "/0/correct", json={"character_id": "Ahri"})
         assert corrected.status_code == 200, corrected.text
         assert corrected.json()["games"][-1]["actions"][0]["character_id"] == "Ahri"
+
+
+# Parent: developer decision (2026-11-28, PR #39 round two) and ADR-0032: the
+# schema 12 migration turns stored disabled_character Acknowledgements on bans
+# (as PR #38 saved them) into wasted_ban Acknowledgements after a verified
+# backup, keeping the reason and recording the provenance; it logs each one.
+def test_schema11_migration_keeps_disabled_ban_acknowledged(tmp_path, caplog):
+    import hashlib
+    import json
+    import logging
+    import sqlite3
+
+    from test_api import CurrentClient
+
+    from nimbus.api import create_app
+
+    data = tmp_path / "data"
+    with CurrentClient(create_app(data_dir=data)) as client:
+        created = series(client, disabled_characters=["Ahri"])
+        base = f"/api/series/{created['id']}"
+        game = client.post(base + "/games",
+                           json={"team_a_side": "blue", "first_pick_team": "A"}).json()["games"][0]
+        reason = {"category": "other", "note": "League allowed it"}
+        saved = client.post(f"{base}/games/{game['id']}/actions",
+                            json={"character_id": "Ahri", "override": reason})
+        assert saved.status_code == 201, saved.text
+        ban = saved.json()["games"][0]["actions"][0]
+    legacy = {"rule": "disabled_character", "action": ban,
+              "causes": [("disabled_character", "Ahri")]}
+    stored = [{
+        "turn_index": 0, "rule": "disabled_character", "reason": reason,
+        "fingerprint": hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest(),
+    }]
+    with sqlite3.connect(data / "nimbus.sqlite3") as db:
+        db.execute("UPDATE games SET acknowledgements = ? WHERE id = ?",
+                   (json.dumps(stored), game["id"]))
+        db.execute("PRAGMA user_version = 11")
+    with (
+        caplog.at_level(logging.WARNING, logger="nimbus.store"),
+        CurrentClient(create_app(data_dir=data)) as client,
+    ):
+        violations = client.get(base).json()["games"][0]["state"]["violations"]
+        backups = client.get("/api/backups").json()
+    assert violations == [{
+        "turn_index": 0, "rule": "wasted_ban", "status": "acknowledged", "reason": reason,
+        "migrated_from": "disabled_character",
+    }]
+    assert len(backups) == 1 and backups[0]["verified"]
+    logged = [r.getMessage() for r in caplog.records if "disabled_character" in r.getMessage()]
+    assert len(logged) == 1 and game["id"] in logged[0]
+    with sqlite3.connect(data / "nimbus.sqlite3") as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (12,)
+    caplog.clear()
+    with (
+        caplog.at_level(logging.WARNING, logger="nimbus.store"),
+        CurrentClient(create_app(data_dir=data)) as client,
+    ):
+        assert client.get(base).json()["games"][0]["state"]["violations"] == violations
+    assert not [r for r in caplog.records if "disabled_character" in r.getMessage()]

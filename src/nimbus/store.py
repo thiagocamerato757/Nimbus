@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from nimbus.engine import migrate_disabled_ban_acknowledgements
 from nimbus.models import (
     ActionEdit,
     DraftAction,
@@ -60,7 +61,7 @@ class Store:
         with self.connection() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+            if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
                 self.create_backup("migration")
             if version == 0:
                 migration = Path(__file__).with_name("migrations") / "001_initial.sql"
@@ -159,8 +160,39 @@ class Store:
                     "PRAGMA user_version = 11; COMMIT;"
                 )
                 version = 11
-            if version != 11:
+            if version == 11:
+                self._migrate_disabled_ban_acknowledgements(connection)
+                version = 12
+            if version != 12:
                 raise RuntimeError(f"Unsupported Nimbus database schema: {version}")
+
+    def _migrate_disabled_ban_acknowledgements(self, connection: sqlite3.Connection) -> None:
+        """Schema 12: Disabled-ban Acknowledgements become wasted-ban ones (ADR-0016)."""
+        token = self.active.set(connection)
+        try:
+            stored = self.list_series()
+        finally:
+            self.active.reset(token)
+        for series in stored:
+            migrated = migrate_disabled_ban_acknowledgements(series)
+            for before, after in zip(series.games, migrated.games, strict=True):
+                if after.acknowledgements == before.acknowledgements:
+                    continue
+                for old, new in zip(before.acknowledgements, after.acknowledgements, strict=True):
+                    if old != new:
+                        logging.getLogger(__name__).warning(
+                            "Migrating disabled_character Acknowledgement to wasted_ban: "
+                            "Series %s, Game %s (%s), turn %s",
+                            series.id,
+                            after.number,
+                            after.id,
+                            new.turn_index + 1,
+                        )
+                connection.execute(
+                    "UPDATE games SET acknowledgements = ? WHERE id = ?",
+                    (json.dumps([a.model_dump() for a in after.acknowledgements]), after.id),
+                )
+        connection.execute("PRAGMA user_version = 12")
 
     @staticmethod
     def _clear_orphan_choices(connection: sqlite3.Connection) -> None:

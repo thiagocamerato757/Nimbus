@@ -25,7 +25,7 @@ const en = {
   replayChoice: 'Draft for the Replay', copyDraft: 'Copy the voided Game’s draft', newDraft: 'New draft',
   replayPatch: 'Replay Patch', replaySide: 'Replay Team A Side', replayFirst: 'Replay First-pick Team',
   replayLineup: '{team} Lineup', replayPreview: 'Replay preview', replayOf: 'Replay of voided Game {number}',
-  carriedFrom: 'carried from voided Game {number}', viewSource: 'View voided source',
+  carriedFrom: 'carried from voided Game {number}', migratedFrom: 'migrated from {rule}', viewSource: 'View voided source',
   cancelReplay: 'Cancel Replay', replay_unavailable: 'Only the current Game can be replayed, when it is a Voided Game.',
   choice_without_holder: 'Record the First Selection holder before its choice.',
   prefillOffered: 'With the current result, the suggested holder would be {team}. Apply?',

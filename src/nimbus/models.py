@@ -128,11 +128,14 @@ class Acknowledgement(Value):
     rule: str
     fingerprint: str
     carried_from: tuple[CarriedAcknowledgement, ...] = Field(default=(), exclude_if=lambda v: not v)
+    # The rule this Acknowledgement was stored under before a schema migration.
+    migrated_from: str | None = Field(default=None, exclude_if=lambda v: v is None)
     reason: OverrideReason
 
 
 class Violation(Value):
     carried_from: tuple[CarriedAcknowledgement, ...] = Field(default=(), exclude_if=lambda v: not v)
+    migrated_from: str | None = Field(default=None, exclude_if=lambda v: v is None)
     turn_index: int
     rule: str
     status: Literal["open", "acknowledged"]
@@ -220,6 +223,13 @@ class DraftState(Value):
     violations: tuple[Violation, ...] = ()
     notices: tuple[Notice, ...] = ()
     profile_update_hints: tuple[str, ...] = ()
+
+    def unavailable_for_series(self, team: TeamId) -> frozenset[str]:
+        """What ``team`` cannot use for the rest of the Series: its Fearless Locks,
+        the Disabled List and Retired Characters. Remaining excludes all of it."""
+        return frozenset(
+            (*self.locks[team], *self.disabled_characters, *self.retired_characters)
+        )
 
 
 class GameView(Game):

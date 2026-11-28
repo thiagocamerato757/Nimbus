@@ -271,6 +271,7 @@ def test_retired_character_leaves_remaining_but_a_correction_can_pick_it(
     result = derive_player_pool(state, "A", character_ids[:3])
     assert result.remaining == tuple(sorted(character_ids[1:3]))
     assert state.retired_characters == (retired,)
+    assert state.unavailable_for_series("A") == frozenset({retired})
     assert retired not in result.available_now
     corrected = correct_action(settings, catalog, game, pick, retired)
     assert corrected.actions[-1].character_id == retired

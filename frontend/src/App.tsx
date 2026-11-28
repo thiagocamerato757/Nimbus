@@ -266,6 +266,7 @@ export default function App() {
     return game.state.violations.map(violation => <div key={`${violation.turn_index}-${violation.rule}`}>
       <p>{t(violation.status === 'acknowledged' ? 'acknowledgedViolation' : 'openViolation')} · {t('turn', { number: violation.turn_index + 1, team: teamName(game.actions.find(a => a.turn_index === violation.turn_index)!.team_id), kind: '' })} · {errorText(violation.rule)}
         {violation.carried_from?.map((source, index) => <span key={`${source.game_id}-${index}`}> · <a href={`#game-${source.game_id}`}>{t('carriedFrom', {number: source.game_number})}</a></span>)}
+        {violation.migrated_from && <span> · {t('migratedFrom', { rule: violation.migrated_from })}</span>}
         {violation.reason && <> · {t(violation.reason.category)}{violation.reason.note && <> · {violation.reason.note}</>}</>}
       </p>
       {violation.status === 'open' && !preview && <form onChangeCapture={() => setEditVersion(previous => previous ?? version)} onSubmit={event => {

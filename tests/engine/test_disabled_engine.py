@@ -46,3 +46,37 @@ def test_bs015_disabled_entry_needs_override(profile, assignments, character_ids
                             OverrideReason(category="official_ruling"))
     state = derive_state(settings, profile.catalog, [recorded], recorded)
     assert [(v.rule, v.status) for v in state.violations] == [(rule, "acknowledged")]
+
+
+# Parent: BS-015 "When a pick of it is entered / Then it is rejected as a Game
+# Rule break", whatever banning_locked says (restored PR #39 round-two coverage).
+@pytest.mark.parametrize("banning_locked", ["allow", "warn", "reject"])
+def test_disabled_pick_breaks_its_rule_under_every_banning_setting(
+    profile, character_ids, owned_turn, drafted, next_entry, banning_locked
+):
+    from nimbus.engine import validate_action
+
+    disabled = character_ids[0]
+    settings = profile.snapshot().model_copy(
+        update={
+            "disabled_characters": (disabled,),
+            "rule_settings": profile.rule_settings.model_copy(
+                update={"banning_locked": banning_locked}
+            ),
+        }
+    )
+    pick_turn = owned_turn(settings, "pick", "A")
+    before_pick = drafted(settings, [], 1, {0: None}, upto=pick_turn)
+    pick = next_entry(settings, before_pick, disabled)
+    assert pick.kind == "pick"
+    assert (
+        validate_action(settings, profile.catalog, [before_pick], before_pick, pick)
+        == "disabled_character"
+    )
+    recorded = record_entry(settings, profile.catalog, [before_pick], before_pick, pick,
+                            OverrideReason(category="official_ruling"))
+    state = derive_state(settings, profile.catalog, [recorded], recorded)
+    assert [(v.rule, v.status) for v in state.violations] == [
+        ("disabled_character", "acknowledged")
+    ]
+    assert state.notices == ()

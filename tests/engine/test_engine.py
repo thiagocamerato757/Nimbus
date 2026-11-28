@@ -320,7 +320,9 @@ def test_bs009_structural_errors_cannot_be_overridden(profile, assignments, char
         )
 
 
-def test_bs009_duplicate_allow_creates_no_violation(profile, assignments, character_ids):
+def test_bs009_duplicate_allow_repeated_ban_is_a_wasted_ban_not_a_duplicate(
+    profile, assignments, character_ids
+):
     # Under "allow" the duplicate Game Rule concerns picks only. Since the
     # developer decision of 2026-11-28 (PR #39 review), the repeated ban below
     # is a wasted ban instead, following banning_locked ("reject" here).

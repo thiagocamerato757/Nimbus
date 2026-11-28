@@ -15,7 +15,7 @@ This allows corrections without recreating a Series, while refusing a format tha
 The rules engine derives the impact preview, not the browser ([ADR 0008](0008-draft-state-derived-from-draft-actions.md)). The impact lists:
 
 - the Violations created or cleared, matched by Game, turn and Game Rule;
-- each Player whose Remaining Pool in the current Game changes, computed with the same Player-pool derivation the Game view uses. The current Game's own bans and picks change Available Now, not Remaining (see "Remaining versus Available Now" in the acceptance examples). The Players of a Series are those in any of its Lineups, plus those on either Team's current Roster, so a Player outside every Lineup is included;
+- each Player whose Remaining Pool (what is left for the rest of the Series, as of the current Game) changes, computed with the same Player-pool derivation the Game view uses. The current Game's own bans and picks change Available Now, not Remaining (see "Remaining versus Available Now" in the acceptance examples). The Players of a Series are those in any of its Lineups, plus those on either Team's current Roster, so a Player outside every Lineup is included;
 - whether the Series is ended before and after, with any Games past the deciding Game.
 
 The API returns this impact and the frontend only renders it.

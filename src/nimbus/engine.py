@@ -226,7 +226,7 @@ def _locks(
     return locked
 
 
-def _used(settings: RuleSnapshot, game: Game, team: TeamId) -> set[str]:
+def _unusable_in_game(settings: RuleSnapshot, game: Game, team: TeamId) -> set[str]:
     """Characters ``game``'s recorded actions make unusable for ``team`` in that Game:
     every ban, the Team's own picks and, without mirroring, the opponent's picks."""
     return {
@@ -250,22 +250,18 @@ def _wasted_ban_setting(
     anyway: already banned, already picked (unless mirroring keeps it for the
     opponent), Fearless-locked for the opponent, or Disabled. It follows
     ``banning_locked`` (ADR-0016, amended 2026-11-28). Without mirroring, a
-    Character repeated in the Game is the duplicate Game Rule instead (ADR-0009).
+    Character repeated in the Game carries the duplicate Game Rule (ADR-0009);
+    that in-Game cause is left to it, and the ban is also wasted only through
+    another cause. Independent rules give independent Violations.
     """
     character = action.character_id
     if action.kind != "ban" or character is None:
         return None
     rules = settings.rule_settings
-    if rules.same_character_twice == "reject" and any(
-        a.character_id == character for a in game.actions
-    ):
-        return None
     opponent: TeamId = "B" if action.team_id == "A" else "A"
-    unusable = (
-        _locks(settings, games, game.number)[opponent]
-        | set(settings.disabled_characters)
-        | _used(settings, game, opponent)
-    )
+    unusable = _locks(settings, games, game.number)[opponent] | set(settings.disabled_characters)
+    if rules.same_character_twice == "allow":
+        unusable |= _unusable_in_game(settings, game, opponent)
     return rules.banning_locked if character in unusable else None
 
 
@@ -274,18 +270,6 @@ def _base_state(
 ) -> DraftState:
     teams: tuple[TeamId, TeamId] = ("A", "B")
     locked = _locks(settings, games, game.number)
-    retired = tuple(sorted(c.id for c in catalog if c.retired))
-    withdrawn = set(settings.disabled_characters) | set(retired)
-    available = {
-        team: tuple(
-            sorted(
-                c.id
-                for c in catalog
-                if c.id not in withdrawn | locked[team] | _used(settings, game, team)
-            )
-        )
-        for team in teams
-    }
     index = len(game.actions)
     complete = draft_complete(settings, game)
     # Everything still needed to reach Closed: every pick turn in the Draft
@@ -307,7 +291,7 @@ def _base_state(
         team = _turn_owner(game, turn)
         if team is not None:
             next_turn = NextTurn(index=index, team_id=team, kind=turn.kind)
-    return DraftState(
+    state = DraftState(
         status=(
             "Voided"
             if game.voided
@@ -320,12 +304,24 @@ def _base_state(
         result_pending=complete and game.winner is None and not game.voided,
         missing=() if game.voided else tuple(missing),
         disabled_characters=settings.disabled_characters,
-        retired_characters=retired,
+        retired_characters=tuple(sorted(c.id for c in catalog if c.retired)),
         locks={team: tuple(sorted(locked[team])) for team in teams},
-        available=available,
+        available={},
         next_turn=next_turn,
         complete=complete,
     )
+    available = {
+        team: tuple(
+            sorted(
+                c.id
+                for c in catalog
+                if c.id not in state.unavailable_for_series(team)
+                | _unusable_in_game(settings, game, team)
+            )
+        )
+        for team in teams
+    }
+    return state.model_copy(update={"available": available})
 
 
 def derive_player_pool(
@@ -337,11 +333,8 @@ def derive_player_pool(
     Fearless Locks, the Disabled List and Retired Characters. The current
     Game's own bans and picks reduce Available Now only.
     """
-    unavailable = (
-        set(state.locks[team_id]) | set(state.disabled_characters) | set(state.retired_characters)
-    )
     return PlayerPool(
-        remaining=tuple(sorted(set(declared_pool) - unavailable)),
+        remaining=tuple(sorted(set(declared_pool) - state.unavailable_for_series(team_id))),
         available_now=tuple(sorted(set(declared_pool) & set(state.available[team_id]))),
     )
 
@@ -536,6 +529,7 @@ def derive_state(
                     status="acknowledged" if acknowledgement else "open",
                     reason=acknowledgement.reason if acknowledgement else None,
                     carried_from=acknowledgement.carried_from if acknowledgement else (),
+                    migrated_from=acknowledgement.migrated_from if acknowledgement else None,
                 )
             )
         if _wasted_ban_setting(settings, games, prefix, action) == "warn":
@@ -771,8 +765,9 @@ def settings_impact(
     """Compare a Series with its proposed amendment (BS-013, ADR-0013 amendment).
 
     Violations are matched by Game, turn and Game Rule. Each supplied Player is
-    listed when their Remaining Pool in the current Game (``derive_player_pool``)
-    changes, whether or not they are in a Lineup.
+    listed when their Remaining Pool (what is left for the rest of the Series, as
+    of the current Game, by ``derive_player_pool``) changes, whether or not they
+    are in a Lineup.
     """
     old, new = _violations(before, catalog), _violations(after, catalog)
     was_state, now_state = _current_state(before, catalog), _current_state(after, catalog)
@@ -795,3 +790,47 @@ def settings_impact(
         progress_before=derive_progress(before.rule_snapshot, before.games),
         progress_after=derive_progress(after.rule_snapshot, after.games),
     )
+
+
+def migrate_disabled_ban_acknowledgements(series: Series) -> Series:
+    """Schema 12: Disabled-ban Acknowledgements become wasted-ban ones.
+
+    PR #38 stored a ban of a Disabled Character as ``disabled_character``; it is
+    now a wasted ban (ADR-0016, amended 2026-11-28). Each such Acknowledgement
+    keeps its reason, takes the wasted-ban fingerprint of the same action and
+    cause (that Character being Disabled), and records ``migrated_from``.
+    """
+    games = []
+    for game in series.games:
+        acknowledgements = []
+        for acknowledgement in game.acknowledgements:
+            index = next(
+                (i for i, a in enumerate(game.actions) if a.turn_index == acknowledgement.turn_index),
+                None,
+            )
+            action = game.actions[index] if index is not None else None
+            if (
+                acknowledgement.rule == "disabled_character"
+                and action is not None
+                and action.kind == "ban"
+                and action.character_id is not None
+            ):
+                disabled = dict.fromkeys(
+                    (*series.rule_snapshot.disabled_characters, action.character_id)
+                )
+                settings = series.rule_snapshot.model_copy(
+                    update={"disabled_characters": tuple(disabled)}
+                )
+                prefix = game.model_copy(update={"actions": game.actions[:index]})
+                acknowledgement = acknowledgement.model_copy(
+                    update={
+                        "rule": "wasted_ban",
+                        "fingerprint": _fingerprint(
+                            settings, "wasted_ban", series.games, prefix, action
+                        ),
+                        "migrated_from": "disabled_character",
+                    }
+                )
+            acknowledgements.append(acknowledgement)
+        games.append(game.model_copy(update={"acknowledgements": tuple(acknowledgements)}))
+    return series.model_copy(update={"games": tuple(games)})

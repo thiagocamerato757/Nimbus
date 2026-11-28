@@ -193,6 +193,10 @@ A condition recorded draft data must always satisfy to make sense at all. It can
 A restriction on Draft Actions that comes from the Series' rule settings, such as a Fearless Lock or its Disabled List. It can be overridden by the analyst.
 _Avoid_: Constraint, invariant
 
+**Wasted ban**:
+A ban of a Character the opponent cannot pick in this Game anyway: one unavailable to the opponent for the rest of the Series (a Fearless Lock or the Disabled List), or one already banned or picked in this Game. Under mirroring, a Character the banning Team picked is still available to the opponent, so banning it is not wasted. It follows the Series' setting for banning a Fearless-locked Character.
+_Avoid_: Locked ban (only one of its causes)
+
 **Override**:
 The analyst's deliberate recording of a Draft Action that breaks a Game Rule, with a reason.
 

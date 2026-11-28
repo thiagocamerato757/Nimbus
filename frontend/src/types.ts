@@ -28,7 +28,7 @@ export interface Game {
     disabled_characters: string[]; retired_characters: string[];
     status: 'Drafting' | 'Drafted' | 'Closed' | 'Voided'; result_pending: boolean; missing: string[];
     notices: { turn_index: number; rule: string }[];
-    violations: { carried_from?: { game_id: string; game_number: number; fingerprint: string }[]; turn_index: number; rule: string; status: 'open' | 'acknowledged'; reason: { category: 'official_ruling' | 'profile_mismatch' | 'earlier_entry_wrong' | 'other'; note: string | null } | null }[];
+    violations: { carried_from?: { game_id: string; game_number: number; fingerprint: string }[]; migrated_from?: string; turn_index: number; rule: string; status: 'open' | 'acknowledged'; reason: { category: 'official_ruling' | 'profile_mismatch' | 'earlier_entry_wrong' | 'other'; note: string | null } | null }[];
     profile_update_hints: string[];
     complete: boolean; next_turn: { index: number; team_id: TeamId; kind: Kind } | null };
 }
