@@ -773,3 +773,50 @@ Task: fix the six findings from the PR #38 review and apply the developer's two 
     - (3) Remaining is measured after every recorded Game, including the one in progress, and the Players are Lineup plus current Roster. Both are interpretations of "every Player".
     - (4) Unrequested changes: `DraftState.disabled_characters` became `unavailable` (API shape); `CharacterMultiSelect` fixes a #35 smell; the #35 note goes past the stated decision by also deriving the UI's overridable-rule list from the response.
 - **Fixes after review:** none yet; awaiting the developer.
+
+## PR #39 round two and its pre-merge review — 2026-11-28
+
+Task: apply the developer's three decisions on the PR #39 review and add the missing BS-013 Fearless impact tests (commit `152d966`). Then review only this round (`38376e4...152d966`) under the same stopping rule.
+
+- **Roles:** the primary Claude Code agent did the work; two read-only subagents reviewed this round's diff (Standards and Spec).
+- **Time:**
+  - From 17:37:50Z to this record (about 26 minutes), with two full Python runs (about 3–3.5 min each) and one full Playwright run (3.1 min).
+  - The reviewers ran in parallel from 17:55:31Z: Standards took 89.2s, Spec 268.6s.
+- **Usage:**
+  - Standards reviewer: 70,786 tokens, 9 tool calls.
+  - Spec reviewer: 71,952 tokens, 15 tool calls.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Test first:**
+  - The new wasted-ban engine tests failed for the 12 newly covered cases: already banned, opponent's pick and Disabled, each under warn and reject, on both profiles.
+  - The new Fearless `settings_impact` engine test failed, showing a current-Game pick changing Remaining.
+  - The `retired_characters` and `disabled_characters` field assertions failed.
+  - The API wasted-ban test failed with a 201 instead of a 409.
+  - The API Fearless impact assertions passed straight away. This is coverage only: in that scenario both measures agree.
+- **Pre-existing tests changed to follow the decisions:**
+  - `test_bs009_duplicate_allow_creates_no_violation`: two consecutive bans under `allow` now need a `wasted_ban` Override.
+  - `test_bs015_disabled_entry_needs_override`: a Disabled ban now gives `wasted_ban`.
+  - `test_bs013_disabled_preview_shows_created_cleared_violations_and_remaining`: a recorded ban that becomes Disabled now gives `wasted_ban`.
+  - Round one's `test_banning_a_disabled_character_follows_banning_locked` was deleted and replaced by `test_wasted_ban_engine.py`.
+- **Unplanned fixes:**
+  - The synthetic Draft Order has no ban after a pick, so the tests insert a late ban pair.
+  - The stored-fingerprint test was made to compare against the old payload.
+  - A blank line at the end of one test file was removed.
+- **Validation:**
+  - Python: 422 tests passed.
+  - Playwright: 31 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy, Ruff and `git diff --check` are clean.
+- **Claude review of round two: completed before merge, changes requested. The stopping rule applies, so the PR is not merged and the branch is kept.**
+  - **Spec:**
+    - (1) **Reproduced by the primary agent.** An Acknowledged `disabled_character` Violation on a Disabled ban, as PR #38 (already in `dev`) stores it, comes back as an **Open** `wasted_ban`. Nothing migrates it or says so.
+    - (2) Coverage lost: the deleted round-one test was the only one checking that a Disabled **pick** stays `disabled_character` under warn and allow.
+    - (3) Guessed precedence: with `same_character_twice: reject`, a repeated ban is never a wasted ban. A repeated ban of a Fearless-locked Character therefore loses the `wasted_ban` it used to get (overlaps BS-003). The decision did not settle this.
+    - (4) `retired_characters` is an addition, but fits "the UI needs the reason".
+    - Judged faithful: the current-Game Remaining with an empty Game 1 before any Game, and the mirroring exception for the banning Team's own pick.
+  - **Standards:** no documented-standard violation.
+    - Wording: "wasted ban" is used in CONTEXT.md but not defined there. "Remaining in the current Game" (ADR 0013, `settings_impact`) does not match the glossary's "for the rest of the Series".
+    - Duplication: the Remaining exclusions are now written in two places (in `_base_state` and `derive_player_pool`), a regression from `_unavailable`, suggesting a `DraftState` method. The same-Game cause comprehension is repeated in `_fingerprint`.
+    - Naming: `_used` returns what is unusable; `test_bs009_duplicate_allow_creates_no_violation` now asserts a Violation; `reason`/`REASONS` clash with the Override reason.
+    - Unused for now: no frontend code reads `disabled_characters` or `retired_characters` yet.
+- **Fixes after review:** none yet; awaiting the developer.
