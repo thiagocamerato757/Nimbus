@@ -742,7 +742,7 @@ Task: fix the six findings from the PR #38 review and apply the developer's two 
 - **Time:** from 17:00:11Z to this record (about 31 minutes). This includes three full Python runs (about 3–3.5 min each) and one full Playwright run (3.4 min). The reviewers ran in parallel from 17:26:52Z; Standards took 86.1s.
 - **Usage:**
   - Standards reviewer: 82,078 tokens, 7 tool calls.
-  - Spec reviewer: not yet reported when this was recorded.
+  - Spec reviewer: 99,491 tokens, 18 tool calls, 388.7s (it ran the full Python suite).
   - Primary agent: no counter is available in this session.
   - Billing and credits are unavailable.
 - **Test first:**
