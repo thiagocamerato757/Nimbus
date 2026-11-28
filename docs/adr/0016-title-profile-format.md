@@ -10,3 +10,14 @@ For rule settings, "reject" means an Override is needed, "warn" accepts with a n
 ## Amendment (2026-11-28): allowing duplicate Characters means mirroring
 
 The developer resolved [#15](https://github.com/thiagocamerato757/Nimbus/issues/15): `same_character_twice: allow` permits opposing Teams to each pick the same Character once, because mirroring is a choice between Teams, never permission to field two copies on one Team. A current pick therefore removes that Character from Available Now for the picking Team and keeps it for the opponent; a current ban removes it for both Teams. A same-Team repeat or a pick of a banned Character still requires the existing duplicate Game Rule Override. Permitting same-Team duplicates would require a separate future setting. Fearless Locks in later Games keep their existing reach and sources, including when both Teams mirrored a Character. The `reject` setting retains its existing behavior.
+
+## Amendment (2026-11-28, PR #38 review): duplicate and Disabled-ban rule settings
+
+This states exactly what the earlier amendment's duplicate rule means. With `same_character_twice: allow`, only mirroring is silent: each opposing Team may pick the same Character once, with no Violation and no notice. Two outcomes remain Game Rules, so they are rejected but can be overridden ([ADR 0009](0009-invariants-vs-overridable-rules.md)), and they are never Structural Invariants:
+
+- the same Team picking a Character twice in a Game;
+- picking a Character banned earlier in the same Game.
+
+Live entry refuses them without an Override, and an Override records them as Acknowledged Violations (`duplicate_character`). `reject` is unchanged.
+
+Banning a Disabled Character follows the same setting as banning a Fearless-locked Character (`banning_locked`). `reject` makes it an overridable Game Rule (`disabled_character`), `warn` accepts it with a notice and no Violation, and `allow` is silent. Picking a Disabled Character always breaks the Game Rule.

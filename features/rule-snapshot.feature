@@ -35,6 +35,11 @@ Feature: Preview deliberate Series rule amendments
       | adding | created | exclude that Character |
       | removing | cleared | include that Character |
 
+  Scenario: The preview includes Roster Players outside every Lineup
+    Given a Roster Player who is in no Lineup has a Character in their Declared Pool
+    When the analyst previews adding that Character to the Disabled List
+    Then the preview shows that Player's Remaining Pool change
+
   Scenario: Cancelling a preview leaves the Series unchanged
     Given an unsaved Disabled List amendment preview
     When the analyst cancels the preview

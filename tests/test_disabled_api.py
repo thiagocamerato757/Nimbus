@@ -23,7 +23,7 @@ def test_bs015_workspace_list_is_copied_and_series_is_editable(pool_workspace):
     assert client.get(f"/api/series/{first['id']}").json()["rule_snapshot"]["disabled_characters"] == [ids[0]]
     second = series(client, profile_id=profile["id"])
     assert second["rule_snapshot"]["disabled_characters"] == [ids[1]]
-    edited = client.post(f"/api/series/{first['id']}/disabled", json={"character_ids": []})
+    edited = client.post(f"/api/series/{first['id']}/settings", json={"disabled_characters": []})
     assert edited.status_code == 200, edited.text
     assert edited.json()["rule_snapshot"]["disabled_characters"] == []
     assert client.get(endpoint).json() == [ids[1]]
@@ -35,8 +35,8 @@ def test_bs015_workspace_list_is_copied_and_series_is_editable(pool_workspace):
 def test_bs015_disabled_pool_and_entry_override(pool_workspace):
     client, created, profile, person, ids = pool_workspace
     save_pool(client, created, person, ids[:2])
-    assert client.post(f"/api/series/{created['id']}/disabled",
-                       json={"character_ids": [ids[0]]}).status_code == 200
+    assert client.post(f"/api/series/{created['id']}/settings",
+                       json={"disabled_characters": [ids[0]]}).status_code == 200
     game = start_pool_game(client, created, profile)
     game = set_lineup(client, created, game, person)
     assert game["player_pools"][person["id"]] == {
@@ -87,3 +87,88 @@ def test_bs015_catalog_retirement_is_live_and_preserves_history(tmp_path):
         result = client.post(base, json={"character_id": "Ahri", "override": {"category": "official_ruling"}})
         assert result.status_code == 422
         assert result.json()["detail"]["code"] == "unknown_character"
+
+
+# Parent: #16 AC ("The Disabled List is set at Series creation and can be edited
+# afterwards") and BS-015 (editing the Workspace list leaves Series unchanged).
+# A Series' own list is sent at creation; the Workspace list only pre-fills it.
+def test_bs015_series_list_is_set_at_creation_without_changing_workspace(pool_workspace):
+    client, _created, profile, _person, ids = pool_workspace
+    endpoint = f"/api/workspace/disabled/{profile['id']}"
+    assert client.post(endpoint, json={"character_ids": [ids[0]]}).status_code == 200
+    own = series(client, profile_id=profile["id"], disabled_characters=[ids[1], ids[2]])
+    assert own["rule_snapshot"]["disabled_characters"] == [ids[1], ids[2]]
+    assert client.get(endpoint).json() == [ids[0]]
+    emptied = series(client, profile_id=profile["id"], disabled_characters=[])
+    assert emptied["rule_snapshot"]["disabled_characters"] == []
+    prefilled = series(client, profile_id=profile["id"])
+    assert prefilled["rule_snapshot"]["disabled_characters"] == [ids[0]]
+    unknown = client.post("/api/series", json={
+        "profile_id": profile["id"], "team_a": "A", "team_b": "B",
+        "disabled_characters": ["not-a-character"],
+    })
+    assert unknown.status_code == 422
+    assert unknown.json()["detail"]["code"] == "unknown_character"
+
+
+# Parent: PR #38 review (2026-11-28): Series settings, with its impact preview,
+# is the only path that edits a Series' Disabled List; the direct endpoints are gone.
+def test_series_disabled_list_has_no_direct_endpoints(pool_workspace):
+    client, created, _profile, _person, ids = pool_workspace
+    path = f"/api/series/{created['id']}/disabled"
+    assert client.get(path).status_code in {404, 405}
+    assert client.post(path, json={"character_ids": [ids[0]]}).status_code in {404, 405}
+    assert client.get(f"/api/series/{created['id']}").json()["rule_snapshot"][
+        "disabled_characters"
+    ] == []
+
+
+# Parent: PR #38 review decision (2026-11-28): banning a Disabled Character
+# follows banning_locked through HTTP; picking it still needs an Override.
+def test_disabled_ban_follows_banning_locked_through_http(pool_workspace):
+    client, created, profile, _person, ids = pool_workspace
+    base = f"/api/series/{created['id']}"
+    rules = {**created["rule_snapshot"]["rule_settings"], "banning_locked": "allow"}
+    assert client.post(base + "/settings", json={
+        "disabled_characters": [ids[0]], "rule_settings": rules,
+    }).status_code == 200
+    game = start_pool_game(client, created, profile)
+    banned = client.post(f"{base}/games/{game['id']}/actions", json={"character_id": ids[0]})
+    assert banned.status_code == 201, banned.text
+    state = banned.json()["games"][-1]["state"]
+    assert state["violations"] == [] and state["notices"] == []
+
+
+# Parent: BS-015 and the PR #38 review decision: a Retired Character leaves
+# Remaining; a deliberate correction can still record it.
+def test_retired_character_leaves_remaining_and_correction_can_pick_it(tmp_path):
+    import shutil
+
+    import yaml
+    from test_api import CurrentClient
+    from test_rosters import player
+
+    from nimbus.api import create_app
+    from nimbus.profiles import DEFAULT_PROFILE_DIR
+
+    directory = tmp_path / "profiles"
+    shutil.copytree(DEFAULT_PROFILE_DIR, directory)
+    catalog_path = directory / "league-of-legends.catalog.yaml"
+    with CurrentClient(create_app(data_dir=tmp_path / "data", profile_dir=directory)) as client:
+        created = series(client)
+        profile = client.get("/api/profiles").json()[0]
+        person = player(client, created["teams"][0]["roster_id"], name="Mid", role="mid")
+        save_pool(client, created, person, ["Ahri", "Annie"])
+        game = set_lineup(client, created, start_pool_game(client, created, profile), person)
+        base = f"/api/series/{created['id']}/games/{game['id']}/actions"
+        assert client.post(base, json={"character_id": "Zed"}).status_code == 201
+        catalog = yaml.safe_load(catalog_path.read_text())
+        next(c for c in catalog["characters"] if c["id"] == "Ahri")["retired"] = True
+        catalog_path.write_text(yaml.safe_dump(catalog))
+        fetched = client.get(f"/api/series/{created['id']}").json()["games"][-1]
+        assert fetched["player_pools"][person["id"]] == {
+            "remaining": ["Annie"], "available_now": ["Annie"]
+        }
+        corrected = client.post(base + "/0/correct", json={"character_id": "Ahri"})
+        assert corrected.status_code == 200, corrected.text
+        assert corrected.json()["games"][-1]["actions"][0]["character_id"] == "Ahri"

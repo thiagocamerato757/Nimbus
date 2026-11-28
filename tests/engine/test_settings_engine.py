@@ -1,6 +1,9 @@
 """BS-013: rule proposal behavior at the agreed engine seam, both Titles."""
 
 import pytest
+from hypothesis import given
+from hypothesis import settings as hypothesis_settings
+from hypothesis import strategies as st
 
 from nimbus.engine import propose_settings
 from nimbus.models import Fearless, Series, Team
@@ -165,3 +168,120 @@ def test_bs013_fearless_proposal_violations_and_player_remaining(
         derive_state(reverted.rule_snapshot, profile.catalog, reverted.games, second).violations
         == ()
     )
+
+
+# Parent: PR #38 review (2026-11-28): a recorded action whose turn has no owner
+# under the proposed Draft Order is refused with the specific error; the engine
+# never lets StopIteration escape (it surfaced as an HTTP 500).
+def test_proposed_order_with_unowned_turn_is_refused_not_raised(profile, character_ids):
+    from nimbus.models import Assignment, DraftAction, Game
+
+    settings = profile.snapshot()
+    only_first = (Assignment(team_id="A", side=profile.sides[0], position="first"),)
+    game = Game(
+        id="g",
+        number=1,
+        assignments=only_first,
+        actions=(DraftAction(turn_index=0, team_id="A", kind="ban", character_id=None),),
+    )
+    series = Series(
+        id="s", profile_id=profile.id, teams=(), our_team=None, rule_snapshot=settings,
+        games=(game,),
+    )
+    flipped = settings.draft_order.model_copy(
+        update={
+            "id": "flipped",
+            "turns": tuple(
+                t.model_copy(update={"position": "second" if t.position == "first" else "first"})
+                for t in settings.draft_order.turns
+            ),
+        }
+    )
+    with pytest.raises(ValueError, match="incompatible_draft_order"):
+        propose_settings(series, settings.model_copy(update={"draft_order": flipped}))
+
+
+# Parent: PR #38 review: whatever Games are recorded, a proposal either returns
+# the amended Series or refuses with one of its specific errors.
+@given(data=st.data())
+@hypothesis_settings(max_examples=60, deadline=None)
+def test_propose_settings_only_refuses_with_specific_errors(profile, character_ids, data):
+    from nimbus.models import Assignment, DraftAction, Game, SeriesFormat
+
+    snapshot = profile.snapshot()
+    turns = snapshot.draft_order.turns
+    positions = data.draw(st.lists(st.sampled_from(["first", "second"]), max_size=3))
+    assignments = tuple(
+        Assignment(team_id=data.draw(st.sampled_from(["A", "B"])), side=profile.sides[0],
+                   position=p)
+        for p in positions
+    )
+    actions = tuple(
+        DraftAction(
+            turn_index=data.draw(st.integers(-1, len(turns) + 1)),
+            team_id=data.draw(st.sampled_from(["A", "B"])),
+            kind=data.draw(st.sampled_from(["ban", "pick"])),
+            character_id=data.draw(st.sampled_from([None, *character_ids[:4]])),
+        )
+        for _ in range(data.draw(st.integers(0, 4)))
+    )
+    game = Game(id="g", number=1, assignments=assignments, actions=actions,
+                voided=data.draw(st.booleans()))
+    series = Series(id="s", profile_id=profile.id, teams=(), our_team=None,
+                    rule_snapshot=snapshot, games=(game,))
+    order = data.draw(st.sampled_from([
+        *profile.draft_orders,
+        snapshot.draft_order.model_copy(update={"id": "short", "turns": turns[:1]}),
+        snapshot.draft_order.model_copy(update={"id": "reversed", "turns": turns[::-1]}),
+    ]))
+    proposed = snapshot.model_copy(
+        update={"draft_order": order, "series_format": data.draw(st.sampled_from(
+            [SeriesFormat(games=1), SeriesFormat(games=3)]))}
+    )
+    try:
+        propose_settings(series, proposed)
+    except ValueError as error:
+        assert str(error) in {"incompatible_draft_order", "series_format_too_small"}
+
+
+# Parent: BS-013 Then ("the Violations created or cleared and the Players whose
+# Remaining Pool changes are shown") and spec l.1016 (impact preview belongs to
+# the Series service over the engine, ADR-0008): the engine derives the impact,
+# for every Player supplied, in or out of a Lineup.
+def test_bs013_settings_impact_is_derived_by_the_engine(
+    profile, character_ids, owned_turn, drafted
+):
+    from nimbus.engine import settings_impact
+    from nimbus.models import ImpactViolation, RemainingChange, SeriesPool
+
+    settings = profile.snapshot()
+    picked, other, spare = character_ids[:3]
+    pick = owned_turn(settings, "pick", "A")
+    game = drafted(settings, [], 1, {pick: picked})
+    series = Series(id="s", profile_id=profile.id, teams=(), our_team=None,
+                    rule_snapshot=settings, games=(game,))
+    proposed = propose_settings(
+        series, settings.model_copy(update={"disabled_characters": (picked, other)})
+    )
+    pools = (
+        SeriesPool(player_id="lineup-mid", team_id="A", declared=(picked, other, spare)),
+        SeriesPool(player_id="bench", team_id="B", declared=(other, spare)),
+        SeriesPool(player_id="unaffected", team_id="A", declared=(spare,)),
+    )
+    impact = settings_impact(series, proposed, profile.catalog, pools)
+    assert impact.violations_created == (
+        ImpactViolation(game_id=game.id, game_number=1, turn_index=pick,
+                        rule="disabled_character", character_id=picked),
+    )
+    assert impact.violations_cleared == ()
+    assert impact.remaining_changes == (
+        RemainingChange(player_id="lineup-mid", team_id="A", before=tuple(sorted((other, spare))),
+                        after=(spare,)),
+        RemainingChange(player_id="bench", team_id="B", before=tuple(sorted((other, spare))),
+                        after=(spare,)),
+    )
+    assert impact.progress_before == impact.progress_after
+    reverted = settings_impact(proposed, series, profile.catalog, pools)
+    assert reverted.violations_cleared == impact.violations_created
+    assert reverted.violations_created == ()
+    assert [c.player_id for c in reverted.remaining_changes] == ["lineup-mid", "bench"]

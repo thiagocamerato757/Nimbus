@@ -11,22 +11,16 @@ from nimbus.models import DraftAction, Fearless, Game
 # Parent: BS-002; BS-005 repeats this state with the synthetic Title profile.
 # Given a six-Character Declared Pool and an opponent's earlier pick under Hard Fearless,
 # when the engine derives that Player's pool in Game 2, five Characters are Remaining.
+# Every action is entered by the Team that owns its turn in the Draft Order.
 def test_bs002_bs005_opponent_pick_leaves_five_remaining(
-    profile, assignments, character_ids, first_pick_index
+    profile, assignments, character_ids, owned_turn, drafted
 ):
+    settings = profile.snapshot()
     pool = character_ids[:6]
-    earlier = Game(
-        id="earlier",
-        number=1,
-        assignments=assignments,
-        actions=(
-            DraftAction(
-                turn_index=first_pick_index + 1, team_id="B", kind="pick", character_id=pool[0]
-            ),
-        ),
-    )
+    earlier = drafted(settings, [], 1, {owned_turn(settings, "pick", "B"): pool[0]})
+    assert earlier.actions[-1].team_id == "B"
     current = Game(id="current", number=2, assignments=assignments)
-    state = derive_state(profile.snapshot(), profile.catalog, [earlier, current], current)
+    state = derive_state(settings, profile.catalog, [earlier, current], current)
     result = derive_player_pool(state, "A", pool)
     assert result.remaining == tuple(sorted(pool[1:]))
     assert len(result.remaining) == 5
@@ -35,22 +29,18 @@ def test_bs002_bs005_opponent_pick_leaves_five_remaining(
 # Parent: BS-004; BS-005 repeats this state with the synthetic Title profile.
 # Given four Remaining Characters, a current ban and a teammate's current pick,
 # when the engine derives the pool, four remain and two are Available Now.
+# Every action is entered by the Team that owns its turn in the Draft Order.
 def test_bs004_bs005_current_ban_and_teammate_pick_leave_two_available(
-    profile, assignments, character_ids, first_pick_index
+    profile, character_ids, owned_turn, drafted
 ):
+    settings = profile.snapshot()
     pool = character_ids[:4]
-    current = Game(
-        id="current",
-        number=1,
-        assignments=assignments,
-        actions=(
-            DraftAction(turn_index=0, team_id="B", kind="ban", character_id=pool[0]),
-            DraftAction(
-                turn_index=first_pick_index, team_id="A", kind="pick", character_id=pool[1]
-            ),
-        ),
-    )
-    state = derive_state(profile.snapshot(), profile.catalog, [current], current)
+    ban = owned_turn(settings, "ban", "B")
+    pick = owned_turn(settings, "pick", "A")
+    current = drafted(settings, [], 1, {ban: pool[0], pick: pool[1]})
+    assert {a.turn_index: a.team_id for a in current.actions}[ban] == "B"
+    assert {a.turn_index: a.team_id for a in current.actions}[pick] == "A"
+    state = derive_state(settings, profile.catalog, [current], current)
     result = derive_player_pool(state, "A", pool)
     assert result.remaining == tuple(sorted(pool))
     assert len(result.remaining) == 4
@@ -259,3 +249,64 @@ def test_mirrored_earlier_picks_are_locked_for_both_teams_next_game(
             validate_action(settings, profile.catalog, [earlier, current], current, pick)
             == "fearless_lock"
         )
+
+
+# Parent: BS-015 (Retired Character not offered) and the PR #38 review decision
+# (2026-11-28): a Retired Character is never offered for a new entry, so it is
+# excluded from Remaining as well as Available Now. A deliberate correction may
+# still record it, and a new entry of it is still refused.
+def test_retired_character_leaves_remaining_but_a_correction_can_pick_it(
+    profile, character_ids, owned_turn, drafted, next_entry
+):
+    from nimbus.engine import check_entry, correct_action
+
+    settings = profile.snapshot()
+    retired = character_ids[0]
+    catalog = tuple(
+        c.model_copy(update={"retired": True}) if c.id == retired else c for c in profile.catalog
+    )
+    pick = owned_turn(settings, "pick", "A")
+    game = drafted(settings, [], 1, {pick: character_ids[1]}, catalog=catalog)
+    state = derive_state(settings, catalog, [game], game)
+    result = derive_player_pool(state, "A", character_ids[:3])
+    assert result.remaining == tuple(sorted(character_ids[1:3]))
+    assert retired not in result.available_now
+    corrected = correct_action(settings, catalog, game, pick, retired)
+    assert corrected.actions[-1].character_id == retired
+    entry = next_entry(settings, game, retired)
+    assert check_entry(settings, catalog, [game], game, entry) == "unknown_character"
+
+
+# Parent: ADR-0016 amendment (2026-11-28, PR #38 review decision): with
+# ``same_character_twice: allow`` a same-Team repeat and a pick of a Character
+# banned in the same Game are Game Rules. Live entry rejects them, an Override
+# records them as Acknowledged Violations; they are never Structural Invariants.
+@pytest.mark.parametrize("case", ["same_team_repeat", "pick_of_banned"])
+def test_allowed_duplicates_are_overridable_game_rules(
+    profile, character_ids, owned_turn, drafted, next_entry, case
+):
+    from nimbus.engine import record_entry
+    from nimbus.models import OverrideReason
+
+    settings = profile.snapshot().model_copy(
+        update={
+            "rule_settings": profile.rule_settings.model_copy(
+                update={"same_character_twice": "allow"}
+            )
+        }
+    )
+    character = character_ids[0]
+    earlier = owned_turn(settings, "pick" if case == "same_team_repeat" else "ban", "B" if case == "pick_of_banned" else "A")
+    repeat = owned_turn(settings, "pick", "A", after=earlier)
+    game = drafted(settings, [], 1, {earlier: character}, upto=repeat)
+    action = next_entry(settings, game, character)
+    assert (action.turn_index, action.team_id, action.kind) == (repeat, "A", "pick")
+    with pytest.raises(ValueError, match="duplicate_character"):
+        record_entry(settings, profile.catalog, [game], game, action)
+    recorded = record_entry(
+        settings, profile.catalog, [game], game, action, OverrideReason(category="official_ruling")
+    )
+    state = derive_state(settings, profile.catalog, [recorded], recorded)
+    assert [(v.turn_index, v.rule, v.status) for v in state.violations] == [
+        (repeat, "duplicate_character", "acknowledged")
+    ]

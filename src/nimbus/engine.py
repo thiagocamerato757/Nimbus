@@ -16,14 +16,19 @@ from nimbus.models import (
     DraftAction,
     DraftState,
     Game,
+    ImpactViolation,
     NextTurn,
     Notice,
     OverrideReason,
     PlayerPool,
+    RemainingChange,
     RuleSnapshot,
     Series,
+    SeriesPool,
     SeriesProgress,
+    SettingsImpact,
     TeamId,
+    Turn,
     Violation,
 )
 
@@ -190,14 +195,21 @@ def record_first_selection(game: Game, sent: Mapping[str, str | None]) -> Game:
     )
 
 
-def _base_state(
-    settings: RuleSnapshot, catalog: Sequence[Character], games: Sequence[Game], game: Game
-) -> DraftState:
+def _turn_owner(game: Game, turn: Turn) -> TeamId | None:
+    """The one Team holding ``turn``'s Draft Position in ``game``, if exactly one does."""
+    owners = [a.team_id for a in game.assignments if a.position == turn.position]
+    return owners[0] if len(owners) == 1 else None
+
+
+def _locks(
+    settings: RuleSnapshot, games: Sequence[Game], number: int
+) -> dict[TeamId, set[str]]:
+    """Fearless Locks each Team carries into the Game numbered ``number``."""
     teams: tuple[TeamId, TeamId] = ("A", "B")
     locked: dict[TeamId, set[str]] = {team: set() for team in teams}
     variant = settings.fearless
     for earlier in games:
-        if earlier.number >= game.number or (
+        if earlier.number >= number or (
             earlier.voided and not settings.rule_settings.voided_games_count
         ):
             continue
@@ -211,6 +223,24 @@ def _base_state(
                     variant.lock_reach == "picking_team" and action.team_id == team
                 ):
                     locked[team].add(action.character_id)
+    return locked
+
+
+def _unavailable(
+    settings: RuleSnapshot, catalog: Sequence[Character], locked: Mapping[TeamId, set[str]]
+) -> dict[TeamId, tuple[str, ...]]:
+    """What each Team cannot use for the rest of the Series: its Fearless Locks,
+    the Disabled List and Retired Characters (CONTEXT.md, Remaining Pool)."""
+    withdrawn = set(settings.disabled_characters) | {c.id for c in catalog if c.retired}
+    return {team: tuple(sorted(characters | withdrawn)) for team, characters in locked.items()}
+
+
+def _base_state(
+    settings: RuleSnapshot, catalog: Sequence[Character], games: Sequence[Game], game: Game
+) -> DraftState:
+    teams: tuple[TeamId, TeamId] = ("A", "B")
+    locked = _locks(settings, games, game.number)
+    unavailable = _unavailable(settings, catalog, locked)
     used = {
         team: {
             action.character_id
@@ -223,7 +253,7 @@ def _base_state(
     }
     available = {
         team: tuple(
-            sorted(c.id for c in catalog if not c.retired and c.id not in locked[team] | used[team] | set(settings.disabled_characters))
+            sorted(c.id for c in catalog if c.id not in set(unavailable[team]) | used[team])
         )
         for team in teams
     }
@@ -245,8 +275,9 @@ def _base_state(
     next_turn = None
     if index < len(settings.draft_order.turns) and not game.voided:
         turn = settings.draft_order.turns[index]
-        team = next(a.team_id for a in game.assignments if a.position == turn.position)
-        next_turn = NextTurn(index=index, team_id=team, kind=turn.kind)
+        team = _turn_owner(game, turn)
+        if team is not None:
+            next_turn = NextTurn(index=index, team_id=team, kind=turn.kind)
     return DraftState(
         status=(
             "Voided"
@@ -259,7 +290,7 @@ def _base_state(
         ),
         result_pending=complete and game.winner is None and not game.voided,
         missing=() if game.voided else tuple(missing),
-        disabled_characters=settings.disabled_characters,
+        unavailable=unavailable,
         locks={team: tuple(sorted(locked[team])) for team in teams},
         available=available,
         next_turn=next_turn,
@@ -272,7 +303,7 @@ def derive_player_pool(
 ) -> PlayerPool:
     """A Player's pools follow Team availability, whoever played each Character."""
     return PlayerPool(
-        remaining=tuple(sorted(set(declared_pool) - set(state.locks[team_id]) - set(state.disabled_characters))),
+        remaining=tuple(sorted(set(declared_pool) - set(state.unavailable[team_id]))),
         available_now=tuple(sorted(set(declared_pool) & set(state.available[team_id]))),
     )
 
@@ -306,8 +337,7 @@ def structural_error(
     if action.turn_index != len(game.actions) or not 0 <= action.turn_index < len(turns):
         return "invalid_turn"
     turn = turns[action.turn_index]
-    owners = [a.team_id for a in game.assignments if a.position == turn.position]
-    if owners != [action.team_id] or action.kind != turn.kind:
+    if _turn_owner(game, turn) != action.team_id or action.kind != turn.kind:
         return "invalid_turn"
     if action.character_id is None:
         return "cannot_skip_pick" if action.kind == "pick" else None
@@ -385,7 +415,11 @@ def _rules(
     if action.character_id is None:
         return ()
     rules = []
-    if action.character_id in settings.disabled_characters:
+    # Picking a Disabled Character always breaks the Game Rule; banning one
+    # follows the banning-a-locked-Character setting (ADR-0016, amended 2026-11-28).
+    if action.character_id in settings.disabled_characters and (
+        action.kind == "pick" or settings.rule_settings.banning_locked == "reject"
+    ):
         rules.append("disabled_character")
     state = _base_state(settings, catalog, games, game)
     if action.kind == "pick" and action.character_id in state.locks[action.team_id]:
@@ -472,6 +506,12 @@ def derive_state(
             and action.character_id in state.locks[opponent]
         ):
             notices.append(Notice(turn_index=action.turn_index, rule="wasted_ban"))
+        if (
+            action.kind == "ban"
+            and action.character_id in settings.disabled_characters
+            and settings.rule_settings.banning_locked == "warn"
+        ):
+            notices.append(Notice(turn_index=action.turn_index, rule="disabled_character"))
     counts: dict[str, int] = {}
     for recorded in games:
         for ack in recorded.acknowledgements:
@@ -666,7 +706,67 @@ def propose_settings(series: Series, settings: RuleSnapshot) -> Series:
                 if not 0 <= action.turn_index < len(settings.draft_order.turns):
                     raise ValueError("incompatible_draft_order")
                 turn = settings.draft_order.turns[action.turn_index]
-                owner = next(a.team_id for a in game.assignments if a.position == turn.position)
-                if turn.kind != action.kind or owner != action.team_id:
+                if turn.kind != action.kind or _turn_owner(game, turn) != action.team_id:
                     raise ValueError("incompatible_draft_order")
     return series.model_copy(update={"rule_snapshot": settings})
+
+
+def _violations(series: Series, catalog: Sequence[Character]) -> set[ImpactViolation]:
+    found = set()
+    for game in series.games:
+        characters = {a.turn_index: a.character_id for a in game.actions}
+        for violation in derive_state(series.rule_snapshot, catalog, series.games, game).violations:
+            found.add(
+                ImpactViolation(
+                    game_id=game.id,
+                    game_number=game.number,
+                    turn_index=violation.turn_index,
+                    rule=violation.rule,
+                    character_id=characters.get(violation.turn_index),
+                )
+            )
+    return found
+
+
+def _series_remaining(
+    series: Series, catalog: Sequence[Character], pool: SeriesPool
+) -> tuple[str, ...]:
+    """A Player's Remaining Pool for the rest of the Series: every recorded Game counts."""
+    following = max((g.number for g in series.games), default=0) + 1
+    unavailable = _unavailable(
+        series.rule_snapshot, catalog, _locks(series.rule_snapshot, series.games, following)
+    )
+    return tuple(sorted(set(pool.declared) - set(unavailable[pool.team_id])))
+
+
+def settings_impact(
+    before: Series,
+    after: Series,
+    catalog: Sequence[Character],
+    pools: Sequence[SeriesPool],
+) -> SettingsImpact:
+    """Compare a Series with its proposed amendment (BS-013, ADR-0013 amendment).
+
+    Violations are matched by Game, turn and Game Rule. Each supplied Player is
+    listed when their Remaining Pool for the rest of the Series changes, whether
+    or not they are in a Lineup.
+    """
+    old, new = _violations(before, catalog), _violations(after, catalog)
+
+    def ordered(violations: set[ImpactViolation]) -> tuple[ImpactViolation, ...]:
+        return tuple(sorted(violations, key=lambda v: (v.game_number, v.game_id, v.turn_index, v.rule)))
+
+    changes = []
+    for pool in pools:
+        was, now = _series_remaining(before, catalog, pool), _series_remaining(after, catalog, pool)
+        if was != now:
+            changes.append(
+                RemainingChange(player_id=pool.player_id, team_id=pool.team_id, before=was, after=now)
+            )
+    return SettingsImpact(
+        violations_created=ordered(new - old),
+        violations_cleared=ordered(old - new),
+        remaining_changes=tuple(changes),
+        progress_before=derive_progress(before.rule_snapshot, before.games),
+        progress_after=derive_progress(after.rule_snapshot, after.games),
+    )

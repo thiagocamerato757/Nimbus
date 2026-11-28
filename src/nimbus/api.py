@@ -26,6 +26,7 @@ from nimbus.engine import (
     record_entry,
     record_first_selection,
     replay_block,
+    settings_impact,
     void_game,
 )
 from nimbus.local_access import LocalAccess
@@ -41,7 +42,9 @@ from nimbus.models import (
     RuleSettings,
     Series,
     SeriesFormat,
+    SeriesPool,
     SeriesView,
+    SettingsImpact,
     Team,
     TeamId,
 )
@@ -72,6 +75,8 @@ class CreateSeries(Request):
     fearless: Fearless | None = None
     patch: str | None = Field(default=None, max_length=100)
     record_type: Literal["official", "scrim"] = "official"
+    # The Series' own Disabled List; omitted, it is copied from the Workspace list.
+    disabled_characters: tuple[str, ...] | None = None
 
 
 class EditSettings(Request):
@@ -80,6 +85,12 @@ class EditSettings(Request):
     series_format: SeriesFormat | None = None
     disabled_characters: tuple[str, ...] | None = None
     rule_settings: RuleSettings | None = None
+
+
+class SettingsPreview(BaseModel):
+    before: SeriesView
+    after: SeriesView
+    impact: SettingsImpact
 
 
 class EditPlayerAssignment(Request):
@@ -370,10 +381,6 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
         store.set_workspace_disabled(profile_id, characters)
         return characters
 
-    @app.get("/api/series/{identifier}/disabled")
-    def get_series_disabled(identifier: str) -> tuple[str, ...]:
-        return read(identifier).rule_snapshot.disabled_characters
-
     def settings_proposal(identifier: str, request: EditSettings) -> Series:
         series = read(identifier)
         profile = profiles()[series.profile_id]
@@ -411,22 +418,44 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
             }
             raise reject(str(error), messages[str(error)]) from None
 
+    def series_pools(series: Series) -> tuple[SeriesPool, ...]:
+        """Every Player of the Series: each Lineup Player, then each Roster Player."""
+        players = {player.id: player for player in store.list_players()}
+        teams: dict[str, TeamId] = {}
+        for game in series.games:
+            for team_id, lineup in game.lineups.items():
+                teams.update({player_id: team_id for player_id in lineup})
+        for player in players.values():
+            for team in series.teams:
+                if team.roster_id is not None and player.current_team_id == team.roster_id:
+                    teams.setdefault(player.id, team.id)
+        return tuple(
+            SeriesPool(
+                player_id=player_id,
+                team_id=team_id,
+                declared=players[player_id].declared_pools.get(series.profile_id, ()),
+            )
+            for player_id, team_id in teams.items()
+            if player_id in players
+        )
+
     @app.post("/api/series/{identifier}/settings-preview")
-    def preview_settings(identifier: str, request: EditSettings) -> dict[str, SeriesView]:
-        return {
-            "before": view(read(identifier)),
-            "after": view(settings_proposal(identifier, request)),
-        }
+    def preview_settings(identifier: str, request: EditSettings) -> SettingsPreview:
+        before = read(identifier)
+        after = settings_proposal(identifier, request)
+        return SettingsPreview(
+            before=view(before),
+            after=view(after),
+            impact=settings_impact(
+                before, after, profiles()[before.profile_id].catalog, series_pools(before)
+            ),
+        )
 
     @app.post("/api/series/{identifier}/settings")
     def edit_settings(identifier: str, request: EditSettings) -> SeriesView:
         updated = settings_proposal(identifier, request)
         store.save_rules(updated)
         return view(updated)
-
-    @app.post("/api/series/{identifier}/disabled")
-    def edit_series_disabled(identifier: str, request: EditPool) -> SeriesView:
-        return edit_settings(identifier, EditSettings(disabled_characters=request.character_ids))
 
     @app.get("/api/series")
     def get_series_list() -> list[SeriesView]:
@@ -453,9 +482,14 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
             raise reject(
                 "unknown_series_format", "Choose a Series Format allowed by the Title profile.", 422
             )
+        disabled = (
+            store.workspace_disabled().get(profile.id, ())
+            if request.disabled_characters is None
+            else checked_disabled(profile.id, request.disabled_characters)
+        )
         snapshot = snapshot.model_copy(
             update={
-                "disabled_characters": store.workspace_disabled().get(profile.id, ()),
+                "disabled_characters": disabled,
                 "draft_order": order,
                 "series_format": request.series_format or snapshot.series_format,
                 "fearless": request.fearless or snapshot.fearless,

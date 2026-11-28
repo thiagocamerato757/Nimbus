@@ -166,7 +166,7 @@ def test_bs013_preview_version_guards_save(pool_workspace):
     base = f"/api/series/{created['id']}"
     proposal = {"disabled_characters": [ids[0]]}
     preview = client.post(base + "/settings-preview", json=proposal)
-    assert client.post(base + "/disabled", json={"character_ids": [ids[1]]}).status_code == 200
+    assert client.post(base + "/settings", json={"disabled_characters": [ids[1]]}).status_code == 200
     result = TestClient.post(
         client,
         base + "/settings",
@@ -176,3 +176,35 @@ def test_bs013_preview_version_guards_save(pool_workspace):
     assert result.status_code == 409
     assert result.json()["detail"]["code"] == "stale_version"
     assert client.get(base).json()["rule_snapshot"]["disabled_characters"] == [ids[1]]
+
+
+# Parent: BS-013 Then ("the Violations created or cleared and the Players whose
+# Remaining Pool changes are shown") with spec l.1016 and ADR-0008: the API
+# returns the engine-derived impact, including Roster Players outside any Lineup.
+def test_bs013_preview_returns_engine_impact_for_every_player(pool_workspace):
+    from test_rosters import player
+
+    client, created, profile, person, ids = pool_workspace
+    bench = player(client, created["teams"][0]["roster_id"], name="Bench", role="top")
+    save_pool(client, created, person, ids[:2])
+    save_pool(client, created, bench, [ids[1], ids[2]])
+    game = set_lineup(client, created, start_pool_game(client, created, profile), person)
+    base = f"/api/series/{created['id']}"
+    assert client.post(f"{base}/games/{game['id']}/actions",
+                       json={"character_id": ids[0]}).status_code == 201
+    preview = client.post(base + "/settings-preview",
+                          json={"disabled_characters": [ids[0], ids[1]]})
+    assert preview.status_code == 200, preview.text
+    impact = preview.json()["impact"]
+    assert impact["violations_created"] == [{
+        "game_id": game["id"], "game_number": 1, "turn_index": 0,
+        "rule": "disabled_character", "character_id": ids[0],
+    }]
+    assert impact["violations_cleared"] == []
+    assert impact["remaining_changes"] == [
+        {"player_id": person["id"], "team_id": "A", "before": sorted(ids[:2]), "after": []},
+        {"player_id": bench["id"], "team_id": "A", "before": sorted([ids[1], ids[2]]),
+         "after": [ids[2]]},
+    ]
+    assert impact["progress_before"]["ended"] is False
+    assert impact["progress_after"]["ended"] is False

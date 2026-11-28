@@ -46,3 +46,45 @@ def test_bs015_disabled_entry_needs_override(profile, assignments, character_ids
     assert [(v.rule, v.status) for v in state.violations] == [
         ("disabled_character", "acknowledged")
     ]
+
+
+# Parent: BS-015 and the PR #38 review decision (2026-11-28): banning a Disabled
+# Character follows the profile's banning-a-locked-Character setting. "reject"
+# is an overridable Game Rule, "warn" accepts with a notice and no Violation,
+# "allow" is silent (ADR-0016). Picking it always breaks the Game Rule.
+@pytest.mark.parametrize("banning_locked", ["allow", "warn", "reject"])
+def test_banning_a_disabled_character_follows_banning_locked(
+    profile, assignments, character_ids, owned_turn, drafted, next_entry, banning_locked
+):
+    from nimbus.engine import validate_action
+
+    disabled = character_ids[0]
+    settings = profile.snapshot().model_copy(
+        update={
+            "disabled_characters": (disabled,),
+            "rule_settings": profile.rule_settings.model_copy(
+                update={"banning_locked": banning_locked}
+            ),
+        }
+    )
+    game = Game(id="current", number=1, assignments=assignments)
+    ban = next_entry(settings, game, disabled)
+    assert ban.kind == "ban"
+    expected = "disabled_character" if banning_locked == "reject" else None
+    assert validate_action(settings, profile.catalog, [game], game, ban) == expected
+    reason = OverrideReason(category="official_ruling") if expected else None
+    recorded = record_entry(settings, profile.catalog, [game], game, ban, reason)
+    state = derive_state(settings, profile.catalog, [recorded], recorded)
+    assert [(v.rule, v.status) for v in state.violations] == (
+        [("disabled_character", "acknowledged")] if expected else []
+    )
+    assert [(n.turn_index, n.rule) for n in state.notices] == (
+        [(0, "disabled_character")] if banning_locked == "warn" else []
+    )
+    pick_turn = owned_turn(settings, "pick", "A")
+    before_pick = drafted(settings, [], 1, {0: None}, upto=pick_turn)
+    pick = next_entry(settings, before_pick, disabled)
+    assert (
+        validate_action(settings, profile.catalog, [before_pick], before_pick, pick)
+        == "disabled_character"
+    )

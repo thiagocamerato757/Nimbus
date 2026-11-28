@@ -206,7 +206,9 @@ class PlayerPool(Value):
 
 
 class DraftState(Value):
-    disabled_characters: tuple[str, ...] = ()
+    # Per Team, what is unavailable for the rest of the Series: Fearless Locks,
+    # the Disabled List and Retired Characters. Remaining excludes all of it.
+    unavailable: dict[TeamId, tuple[str, ...]]
     status: Literal["Drafting", "Drafted", "Closed", "Voided"] = "Drafting"
     result_pending: bool = False
     missing: tuple[str, ...] = ()
@@ -238,3 +240,36 @@ class SeriesView(Series):
     next_first_selection_holder: TeamId | None = None
     progress: SeriesProgress
     games: tuple[GameView, ...] = ()
+
+
+class SeriesPool(Value):
+    """A Player's Declared Pool as one Series Team uses it."""
+
+    player_id: str
+    team_id: TeamId
+    declared: tuple[str, ...]
+
+
+class ImpactViolation(Value):
+    game_id: str
+    game_number: int
+    turn_index: int
+    rule: str
+    character_id: str | None
+
+
+class RemainingChange(Value):
+    player_id: str
+    team_id: TeamId
+    before: tuple[str, ...]
+    after: tuple[str, ...]
+
+
+class SettingsImpact(Value):
+    """What a proposed rule amendment changes, derived before anything is saved (BS-013)."""
+
+    violations_created: tuple[ImpactViolation, ...]
+    violations_cleared: tuple[ImpactViolation, ...]
+    remaining_changes: tuple[RemainingChange, ...]
+    progress_before: SeriesProgress
+    progress_after: SeriesProgress

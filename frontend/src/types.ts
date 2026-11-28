@@ -39,3 +39,10 @@ export interface Series {
   rule_snapshot: { rule_settings: { banning_locked: 'allow' | 'warn' | 'reject'; same_character_twice: 'allow' | 'reject'; voided_games_count: boolean }; disabled_characters: string[]; sides: string[] | null; sides_coupled: boolean; first_pick_side: string | null; default_first_selection_holder: "none" | "loser" | "winner" | "alternate"; series_format: SeriesFormat; fearless: Fearless; draft_order: { id: string; name: string; turns: Turn[] } };
   games: Game[];
 }
+export interface ImpactViolation { game_id: string; game_number: number; turn_index: number; rule: string; character_id: string | null }
+// Derived by the engine (BS-013); the UI only renders it.
+export interface SettingsImpact {
+  violations_created: ImpactViolation[]; violations_cleared: ImpactViolation[];
+  remaining_changes: { player_id: string; team_id: TeamId; before: string[]; after: string[] }[];
+  progress_before: Series['progress']; progress_after: Series['progress'];
+}

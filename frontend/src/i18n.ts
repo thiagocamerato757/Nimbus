@@ -9,10 +9,11 @@ const en = {
   incompatible_draft_order: 'Recorded Draft Actions do not fit this Draft Order.',
   series_format_too_small: "The number of non-voided Games exceeds this Series Format's maximum.",
 
-  seriesDisabled: 'Series Disabled List', workspaceDisabled: 'Workspace Disabled List',
-  workspaceDisabledHint: 'Copied to new Series. Existing Series keep their own list.',
+  seriesDisabled: 'Disabled List for this Series', workspaceDisabled: 'Workspace Disabled List',
+  workspaceDisabledHint: 'Pre-fills new Series. Saving it changes future Series only; each Series keeps its own list.',
   disabledCharacters: 'Disabled Characters', saveDisabled: 'Save Disabled List',
   disabled_character: 'This Character is on the Series Disabled List. An Override is required.',
+  notice_disabled_character: 'Banned a Character on the Series Disabled List.',
   selectionHolder: 'First Selection holder', selectionChoice: 'First Selection choice',
   noSelectionHolder: 'No holder recorded', noSelectionChoice: 'No choice recorded',
   choseSide: 'Chose Side', chosePosition: 'Chose Draft Position', saveSelection: 'Save First Selection',
@@ -141,4 +142,8 @@ export function t(key: TranslationKey, values: Record<string, string | number> =
 }
 export function errorText(code: string): string {
   return Object.hasOwn(en, code) ? t(code as TranslationKey) : t('unexpected');
+}
+// A notice accepts the entry, so it uses its own wording when one exists.
+export function noticeText(rule: string): string {
+  return Object.hasOwn(en, `notice_${rule}`) ? t(`notice_${rule}` as TranslationKey) : errorText(rule);
 }

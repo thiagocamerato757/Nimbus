@@ -35,7 +35,7 @@ Everything below is planned for the first release and built in the order shown u
 - **Manual live entry.** The analyst enters picks and bans by hand. There is no live feed from the game. A countdown timer run by Nimbus comes after the MVP.
 - **Corrections and overrides.** Any pick or ban can be corrected at any time, even in an earlier game, and the latest entry of the current game can be undone, with an edit history. An entry that breaks a rule is rejected unless the analyst overrides it with a reason, and conflicts that appear later are flagged, never changed automatically.
 - **Side and draft position.** Recorded separately for each game, along with First Selection, so blue side is not assumed to pick first.
-- **Champion pools.** A declared pool for each of your players and an estimated, observed pool for opponents, showing how much of each is **remaining** for the series and **available now** in the current draft. A champion stops being remaining when a Fearless lock applies to the player's team or the champion is disabled, whoever played it (e.g. *mid laner: 6 champions in pool, 4 remaining, 2 available now*).
+- **Champion pools.** A declared pool for each of your players and an estimated, observed pool for opponents, showing how much of each is **remaining** for the series and **available now** in the current draft. A champion stops being remaining when a Fearless lock applies to the player's team or the champion is disabled or retired, whoever played it (e.g. *mid laner: 6 champions in pool, 4 remaining, 2 available now*).
 - **Draft copilot.** Shows a ranked shortlist computed by code as soon as the draft changes, then an AI reranking with reasons, up to three options. Without a language model the shortlist still works. The coach can flag champions (priority, avoid, ban target, save for a later game) and leave short notes. It suggests the next pick or ban and explains why. The copilot never decides legality itself: it queries the rules engine through tool calls, so it cannot recommend a locked champion. It says when it relies on general knowledge instead of your data, and when it has little data on a champion.
 - **Series timeline.** Game-by-game view of picks, bans, locked champions and what is still missing from each game's record.
 
@@ -306,10 +306,13 @@ their Rule Snapshots when the application loads updated files.
 
 ### Disabled Characters
 
-The Workspace Disabled List is managed per Title on Series setup and copied into
-each new Series. Existing Series have their own editable Disabled List; changing
-the Workspace list leaves those Series unchanged. Disabled Characters are excluded
-from Remaining Pool and Available Now. Picking or banning one requires an Override
-with the existing reason workflow. Retired Characters remain in the Catalog and
-historical records, and are excluded from new draft entries. The impact preview
-for editing Series settings is tracked separately in #17.
+The Workspace Disabled List is managed per Title on Series setup and pre-fills
+each new Series' own Disabled List, which the analyst can edit before creating the
+Series without changing the Workspace list or future Series. Afterwards a Series'
+list is edited only in its rule settings, through the impact preview; changing
+the Workspace list leaves existing Series unchanged. Disabled Characters are
+excluded from Remaining Pool and Available Now. Picking one requires an Override
+with the existing reason workflow; banning one follows the profile's setting for
+banning a Fearless-locked Character (reject, warn or allow). Retired Characters
+remain in the Catalog and historical records, are excluded from new draft entries
+and from Remaining Pool, and can still be recorded by a deliberate correction.
