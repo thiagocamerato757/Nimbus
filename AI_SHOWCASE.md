@@ -717,3 +717,19 @@ Measured total through those per-session cutoffs: **24,331,555 input**, includin
 **First-attempt outcome and fixes:** #15's expected TDD failures reached green, with sandbox/cache/tool retries. #16 needed a production fix to refresh catalog files without reparsing invalid edited rule files; unchanged BS-014 regression then passed. Its first browser full run exposed an existing Replay test read race; a persisted timeline marker now gates its existing assertions. #17 fixed missing translation keys/import hygiene and two focused browser locator failures; its interrupted API red run is explicitly not claimed as observed red-green. Primary retries: GitHub sandbox network failure, unavailable generic Python shim, one invalid `tail` inspection, and initial HTTPS push missing a Git credential helper; retry with authenticated `gh auth git-credential` succeeded. No assertion was weakened to claim success. Detailed negative evidence remains in the published packs.
 
 **Claude review status: pending.** Before merging PR #38, run `sail-skills:code-review` in Claude Code against `dev` (or the corresponding PR range), and append its findings/status when available. No merge performed.
+
+## Claude Code review of PR #38 — 2026-11-28
+
+`sail-skills:code-review` ran on [PR #38](https://github.com/thiagocamerato757/Nimbus/pull/38) against `dev`. The PR had already been merged (`20f32fe`), so the range used is the pre-merge base: `7bb12d9...bcebc38`. This review is read-only.
+
+- **Time:** 16:24:55Z to 16:28:24Z (about 3.5 min). The Standards reviewer took 76.5s and the Spec reviewer 136.5s, in parallel.
+- **Usage (subagent notifications; total tokens only, with no input/output/cache split available):**
+  - Standards reviewer: 66,168 tokens, 8 tool calls.
+  - Spec reviewer: 100,666 tokens, 14 tool calls.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Verification:** the primary agent checked two findings in the code: `CreateSeries` has no `disabled_characters` field (`api.py:73`), and the bare `next(...)` in `propose_settings` (`engine.py:669`). No tests were run; this is a read-only review.
+- **Claude review status: completed, after the merge. Follow-up recommended.**
+- **Spec findings:** (1) a Series-specific Disabled List cannot be set at creation; it is only copied from the Workspace list (#16 AC). (2) `POST /api/series/{id}/disabled` saves without the preview (#17 AC; the UI does use the preview). (3) The Remaining Pool and Violation diff for the preview is computed in the client, not by the Series service. (4) Scope creep: bans of a Disabled Character are rejected (BS-015 only covers picks), and the meaning of `allow` in validation changed (recorded as an ADR-0016 amendment). (5) Retired Characters count as Remaining but are never Available Now. (6) `next(...)` without a default in `propose_settings` returns a 500 instead of a refusal. (7) The BS-002/BS-004 engine tests use a team id that doesn't own the turn.
+- **Standards:** no documented-standard violation. Judgement calls: `api.py` re-reads `*.rules.yaml` by hand (duplicates `profiles.py`), and the multi-select and catalog-name lookup are repeated across the frontend. Also: the `seriesId` prop of `DisabledList` is unused, the rule-code list is kept in both `engine.py` and `App.tsx`, the preview diff in `SeriesSettings.tsx` is derived domain logic, and `create_app` keeps growing.
+- **Fixes:** none applied; awaiting the developer.
