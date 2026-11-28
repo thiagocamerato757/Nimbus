@@ -770,7 +770,7 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
                 "duplicate_character": "This Character already appears in this Game.",
                 "disabled_character": "This Character is on the Series Disabled List.",
                 "fearless_lock": "Fearless Lock: this Character was picked in an earlier Game.",
-                "wasted_ban": "Wasted ban: the opposing Team cannot pick this Character due to a Fearless Lock.",
+                "wasted_ban": "Wasted ban: the opposing Team cannot pick this Character in this Game anyway.",
             }
             raise reject(
                 code,

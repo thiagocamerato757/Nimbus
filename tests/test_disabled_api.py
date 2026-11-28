@@ -137,6 +137,31 @@ def test_disabled_ban_follows_banning_locked_through_http(pool_workspace):
     assert banned.status_code == 201, banned.text
     state = banned.json()["games"][-1]["state"]
     assert state["violations"] == [] and state["notices"] == []
+    assert state["disabled_characters"] == [ids[0]]
+
+
+# Parent: developer decision (2026-11-28, PR #39 review): with mirroring allowed,
+# banning a Character the opponent cannot use in this Game (here, already banned)
+# is a wasted ban under the profile's "reject": rejected, then overridable.
+def test_repeated_ban_under_mirroring_is_a_wasted_ban_through_http(pool_workspace):
+    client, created, profile, _person, ids = pool_workspace
+    base = f"/api/series/{created['id']}"
+    rules = {**created["rule_snapshot"]["rule_settings"], "same_character_twice": "allow"}
+    assert rules["banning_locked"] == "reject"
+    assert client.post(base + "/settings", json={"rule_settings": rules}).status_code == 200
+    game = start_pool_game(client, created, profile)
+    actions = f"{base}/games/{game['id']}/actions"
+    assert client.post(actions, json={"character_id": ids[0]}).status_code == 201
+    repeated = client.post(actions, json={"character_id": ids[0]})
+    assert repeated.status_code == 409
+    assert repeated.json()["detail"]["code"] == "wasted_ban"
+    accepted = client.post(actions, json={"character_id": ids[0],
+                                          "override": {"category": "official_ruling"}})
+    assert accepted.status_code == 201, accepted.text
+    assert [(v["turn_index"], v["rule"], v["status"])
+            for v in accepted.json()["games"][-1]["state"]["violations"]] == [
+        (1, "wasted_ban", "acknowledged")
+    ]
 
 
 # Parent: BS-015 and the PR #38 review decision: a Retired Character leaves
@@ -169,6 +194,7 @@ def test_retired_character_leaves_remaining_and_correction_can_pick_it(tmp_path)
         assert fetched["player_pools"][person["id"]] == {
             "remaining": ["Annie"], "available_now": ["Annie"]
         }
+        assert fetched["state"]["retired_characters"] == ["Ahri"]
         corrected = client.post(base + "/0/correct", json={"character_id": "Ahri"})
         assert corrected.status_code == 200, corrected.text
         assert corrected.json()["games"][-1]["actions"][0]["character_id"] == "Ahri"

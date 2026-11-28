@@ -22,7 +22,9 @@ def test_bs013_disabled_preview_shows_created_cleared_violations_and_remaining(p
     assert preview.headers["x-nimbus-version"] == original.headers["x-nimbus-version"]
     before, after = preview.json()["before"], preview.json()["after"]
     assert before["games"][0]["state"]["violations"] == []
-    assert after["games"][0]["state"]["violations"][0]["rule"] == "disabled_character"
+    # The recorded action is a ban, so disabling its Character makes it a wasted
+    # ban (developer decision 2026-11-28, PR #39 review; was disabled_character).
+    assert after["games"][0]["state"]["violations"][0]["rule"] == "wasted_ban"
     assert after["games"][0]["player_pools"][person["id"]]["remaining"] == [ids[1]]
     assert client.get(base).json() == original.json()  # Cancel means discard the preview.
     saved = client.post(base + "/settings", json=proposal)
@@ -65,8 +67,25 @@ def test_bs013_fearless_preview_then_explicit_save(pool_workspace):
     after = preview.json()["after"]
     assert after["games"][-1]["state"]["violations"][0]["rule"] == "fearless_lock"
     assert after["games"][-1]["player_pools"][person["id"]]["remaining"] == []
+    # BS-013 Then: the engine-derived impact names the created Violation and
+    # the Player whose Remaining Pool changes (added 2026-11-28, PR #39 review).
+    impact = preview.json()["impact"]
+    pick = after["games"][-1]["state"]["violations"][0]["turn_index"]
+    assert impact["violations_created"] == [{
+        "game_id": second["id"], "game_number": 2, "turn_index": pick,
+        "rule": "fearless_lock", "character_id": ids[0],
+    }]
+    assert impact["violations_cleared"] == []
+    assert impact["remaining_changes"] == [
+        {"player_id": person["id"], "team_id": "A", "before": sorted(ids[:2]), "after": []}
+    ]
     assert client.get(base).json() == original
     assert client.post(base + "/settings", json=hard).json() == after
+    reverse = client.post(base + "/settings-preview", json=off).json()["impact"]
+    assert reverse["violations_cleared"] == impact["violations_created"]
+    assert reverse["remaining_changes"] == [
+        {"player_id": person["id"], "team_id": "A", "before": [], "after": sorted(ids[:2])}
+    ]
     cleared = client.post(base + "/settings-preview", json=off).json()["after"]
     assert cleared["games"][-1]["state"]["violations"] == []
     assert cleared["games"][-1]["player_pools"][person["id"]]["remaining"] == sorted(ids[:2])
@@ -196,9 +215,10 @@ def test_bs013_preview_returns_engine_impact_for_every_player(pool_workspace):
                           json={"disabled_characters": [ids[0], ids[1]]})
     assert preview.status_code == 200, preview.text
     impact = preview.json()["impact"]
+    # Turn 0 is a ban: disabling its Character makes it a wasted ban.
     assert impact["violations_created"] == [{
         "game_id": game["id"], "game_number": 1, "turn_index": 0,
-        "rule": "disabled_character", "character_id": ids[0],
+        "rule": "wasted_ban", "character_id": ids[0],
     }]
     assert impact["violations_cleared"] == []
     assert impact["remaining_changes"] == [

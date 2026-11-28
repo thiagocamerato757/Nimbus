@@ -206,9 +206,10 @@ class PlayerPool(Value):
 
 
 class DraftState(Value):
-    # Per Team, what is unavailable for the rest of the Series: Fearless Locks,
-    # the Disabled List and Retired Characters. Remaining excludes all of it.
-    unavailable: dict[TeamId, tuple[str, ...]]
+    # Each reason a Character is unavailable for the rest of the Series stays a
+    # separate field (with ``locks``), so the UI can show why.
+    disabled_characters: tuple[str, ...] = ()
+    retired_characters: tuple[str, ...] = ()
     status: Literal["Drafting", "Drafted", "Closed", "Voided"] = "Drafting"
     result_pending: bool = False
     missing: tuple[str, ...] = ()

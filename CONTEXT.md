@@ -72,7 +72,7 @@ A Character Pool entered by the coach for a Player of Our Team. It is a fact the
 A Character Pool estimated from a Player's match history, with how often and how recently each Character was played. It is always presented as an estimate.
 
 **Remaining Pool**:
-A Player's Character Pool minus every Character unavailable to their Team for the rest of the Series, through a Fearless Lock, the Disabled List or retirement, whoever played it.
+A Player's Character Pool minus every Character unavailable to their Team for the rest of the Series, through a Fearless Lock, the Disabled List or being a Retired Character, whoever played it.
 
 **Available Now**:
 A Player's Remaining Pool minus the current Game's bans and their Team's picks so far, also minus the opponent's picks unless the Series allows mirroring. Mirroring lets opposing Teams each pick a Character once; it never lets one Team pick that Character twice.
@@ -245,7 +245,7 @@ A Character permanently withdrawn from a Title. Past records still show it, but 
 _Avoid_: Removed, deleted
 
 **Disabled Character**:
-A Character temporarily barred from one Series, as when a league switches off a new or bugged one. Picking it breaks a Game Rule; banning it follows the Series' setting for banning a Fearless-locked Character.
+A Character temporarily barred from one Series, as when a league switches off a new or bugged one. Picking it breaks a Game Rule; banning it is a wasted ban, which follows the Series' setting for banning a Fearless-locked Character.
 _Avoid_: Retired
 
 **Disabled List**:

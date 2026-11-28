@@ -4,7 +4,7 @@ import { DisabledList } from './DisabledList';
 import { SeriesSettings } from './SeriesSettings';
 import { ApiError, request, requestSnapshot } from './api';
 import { useLiveQuery } from './useLiveQuery';
-import { errorText, noticeText, t } from './i18n';
+import { errorText, t } from './i18n';
 import { Rosters, GamePlayers } from './Players';
 import { FirstSelectionFields, PrefillOffer, RecordedFirstSelection, useFirstSelectionForm } from './FirstSelection';
 import { afterRecordedWinner, requestFields } from './firstSelectionForm';
@@ -437,7 +437,7 @@ export default function App() {
           </section>
           {!!current.actions.length && !current.voided && <button disabled={busy} onClick={() => void save(`/series/${series.id}/games/${current.id}/actions/${current.actions.at(-1)!.turn_index}/clear`, {})}>{t('clearLatest')}</button>}
           <div data-testid="rule-notices" role="status">
-            {current.state.notices.map(notice => <p key={`notice-${notice.turn_index}-${notice.rule}`}>{noticeText(notice.rule)}</p>)}
+            {current.state.notices.map(notice => <p key={`notice-${notice.turn_index}-${notice.rule}`}>{errorText(notice.rule)}</p>)}
             {violationList(current)}
           </div>
           {!!current.state.profile_update_hints.length && <p data-testid="profile-update-hint">{t('profileUpdateHint')}</p>}

@@ -274,9 +274,10 @@ def test_bs013_settings_impact_is_derived_by_the_engine(
                         rule="disabled_character", character_id=picked),
     )
     assert impact.violations_cleared == ()
+    # The current Game's own pick affects Available Now, not Remaining.
     assert impact.remaining_changes == (
-        RemainingChange(player_id="lineup-mid", team_id="A", before=tuple(sorted((other, spare))),
-                        after=(spare,)),
+        RemainingChange(player_id="lineup-mid", team_id="A",
+                        before=tuple(sorted((picked, other, spare))), after=(spare,)),
         RemainingChange(player_id="bench", team_id="B", before=tuple(sorted((other, spare))),
                         after=(spare,)),
     )
@@ -285,3 +286,47 @@ def test_bs013_settings_impact_is_derived_by_the_engine(
     assert reverted.violations_cleared == impact.violations_created
     assert reverted.violations_created == ()
     assert [c.player_id for c in reverted.remaining_changes] == ["lineup-mid", "bench"]
+
+
+# Parent: BS-013 "When the analyst proposes a different Fearless Variant / Then the
+# Violations created or cleared and the Players whose Remaining Pool changes are
+# shown". Remaining is the current Game's (derive_player_pool): its own picks
+# change Available Now only (acceptance examples, "Remaining versus Available Now").
+def test_bs013_fearless_proposal_impact_at_the_engine(
+    profile, character_ids, owned_turn, drafted
+):
+    from nimbus.engine import settings_impact
+    from nimbus.models import ImpactViolation, RemainingChange, SeriesPool
+
+    off = profile.snapshot().model_copy(update={"fearless": Fearless(lock_reach="none")})
+    repeated, current_only, spare = character_ids[:3]
+    pick_a, pick_b = owned_turn(off, "pick", "A"), owned_turn(off, "pick", "B")
+    first = drafted(off, [], 1, {pick_a: repeated})
+    second = drafted(off, [first], 2, {pick_a: repeated, pick_b: current_only})
+    series = Series(id="s", profile_id=profile.id, teams=(), our_team=None,
+                    rule_snapshot=off, games=(first, second))
+    hard = propose_settings(series, off.model_copy(update={"fearless": Fearless()}))
+    pools = (
+        SeriesPool(player_id="mid", team_id="A", declared=(repeated, spare)),
+        SeriesPool(player_id="rival", team_id="B", declared=(repeated, current_only)),
+        SeriesPool(player_id="current-only", team_id="A", declared=(current_only, spare)),
+    )
+    impact = settings_impact(series, hard, profile.catalog, pools)
+    assert impact.violations_created == (
+        ImpactViolation(game_id=second.id, game_number=2, turn_index=pick_a,
+                        rule="fearless_lock", character_id=repeated),
+    )
+    assert impact.violations_cleared == ()
+    assert impact.remaining_changes == (
+        RemainingChange(player_id="mid", team_id="A",
+                        before=tuple(sorted((repeated, spare))), after=(spare,)),
+        RemainingChange(player_id="rival", team_id="B",
+                        before=tuple(sorted((repeated, current_only))), after=(current_only,)),
+    )
+    reverted = settings_impact(hard, series, profile.catalog, pools)
+    assert reverted.violations_cleared == impact.violations_created
+    assert reverted.violations_created == ()
+    assert [(c.player_id, c.after) for c in reverted.remaining_changes] == [
+        ("mid", tuple(sorted((repeated, spare)))),
+        ("rival", tuple(sorted((repeated, current_only)))),
+    ]

@@ -52,7 +52,7 @@ Feature: Disabled Lists and live Character Catalogs
     When the analyst corrects a recorded entry to Ahri
     Then the correction is recorded
 
-  Scenario Outline: Banning a Disabled Character follows the banning setting
+  Scenario Outline: Banning a Disabled Character is a wasted ban
     Given Ahri is on the Series Disabled List
     And banning a Fearless-locked Character is set to <setting>
     When the analyst bans Ahri without an Override

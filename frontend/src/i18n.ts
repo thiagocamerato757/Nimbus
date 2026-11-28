@@ -13,7 +13,6 @@ const en = {
   workspaceDisabledHint: 'Pre-fills new Series. Saving it changes future Series only; each Series keeps its own list.',
   disabledCharacters: 'Disabled Characters', saveDisabled: 'Save Disabled List',
   disabled_character: 'This Character is on the Series Disabled List. An Override is required.',
-  notice_disabled_character: 'Banned a Character on the Series Disabled List.',
   selectionHolder: 'First Selection holder', selectionChoice: 'First Selection choice',
   noSelectionHolder: 'No holder recorded', noSelectionChoice: 'No choice recorded',
   choseSide: 'Chose Side', chosePosition: 'Chose Draft Position', saveSelection: 'Save First Selection',
@@ -101,7 +100,7 @@ const en = {
   sourcesPicks: 'Picks', sourcesBans: 'Picks and bans', best_of: 'Best-of', fixed_length: 'Fixed-length',
   recordType: 'Record type', official: 'Official', scrim: 'Scrim', seriesPatch: 'Series Patch', gamePatch: 'Game Patch',
   invalidCombination: 'Picking Team reach cannot use picks and bans as Lock Sources.',
-  wasted_ban: 'Wasted ban: the opposing Team cannot pick this Character due to a Fearless Lock.',
+  wasted_ban: 'Wasted ban: the opposing Team cannot pick this Character in this Game anyway.',
   unknown_draft_order: 'Choose a Draft Order from the Title profile.',
   unknown_series_format: 'Choose a Series Format allowed by the Title profile.',
   format: 'Series format' , variant: 'Fearless Variant', vs: '{a} vs {b}',
@@ -142,8 +141,4 @@ export function t(key: TranslationKey, values: Record<string, string | number> =
 }
 export function errorText(code: string): string {
   return Object.hasOwn(en, code) ? t(code as TranslationKey) : t('unexpected');
-}
-// A notice accepts the entry, so it uses its own wording when one exists.
-export function noticeText(rule: string): string {
-  return Object.hasOwn(en, `notice_${rule}`) ? t(`notice_${rule}` as TranslationKey) : errorText(rule);
 }

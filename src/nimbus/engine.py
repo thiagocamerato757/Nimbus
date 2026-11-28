@@ -6,7 +6,7 @@ No database, profile loader or Title identifiers belong at this seam.
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from nimbus.models import (
     Acknowledgement,
@@ -226,13 +226,47 @@ def _locks(
     return locked
 
 
-def _unavailable(
-    settings: RuleSnapshot, catalog: Sequence[Character], locked: Mapping[TeamId, set[str]]
-) -> dict[TeamId, tuple[str, ...]]:
-    """What each Team cannot use for the rest of the Series: its Fearless Locks,
-    the Disabled List and Retired Characters (CONTEXT.md, Remaining Pool)."""
-    withdrawn = set(settings.disabled_characters) | {c.id for c in catalog if c.retired}
-    return {team: tuple(sorted(characters | withdrawn)) for team, characters in locked.items()}
+def _used(settings: RuleSnapshot, game: Game, team: TeamId) -> set[str]:
+    """Characters ``game``'s recorded actions make unusable for ``team`` in that Game:
+    every ban, the Team's own picks and, without mirroring, the opponent's picks."""
+    return {
+        action.character_id
+        for action in game.actions
+        if action.character_id is not None
+        and (
+            action.kind == "ban"
+            or action.team_id == team
+            or settings.rule_settings.same_character_twice == "reject"
+        )
+    }
+
+
+def _wasted_ban_setting(
+    settings: RuleSnapshot, games: Sequence[Game], game: Game, action: DraftAction
+) -> Literal["allow", "warn", "reject"] | None:
+    """The banning setting that applies when ``action`` is a wasted ban, else None.
+
+    A ban is wasted when the opponent cannot use the Character in this Game
+    anyway: already banned, already picked (unless mirroring keeps it for the
+    opponent), Fearless-locked for the opponent, or Disabled. It follows
+    ``banning_locked`` (ADR-0016, amended 2026-11-28). Without mirroring, a
+    Character repeated in the Game is the duplicate Game Rule instead (ADR-0009).
+    """
+    character = action.character_id
+    if action.kind != "ban" or character is None:
+        return None
+    rules = settings.rule_settings
+    if rules.same_character_twice == "reject" and any(
+        a.character_id == character for a in game.actions
+    ):
+        return None
+    opponent: TeamId = "B" if action.team_id == "A" else "A"
+    unusable = (
+        _locks(settings, games, game.number)[opponent]
+        | set(settings.disabled_characters)
+        | _used(settings, game, opponent)
+    )
+    return rules.banning_locked if character in unusable else None
 
 
 def _base_state(
@@ -240,20 +274,15 @@ def _base_state(
 ) -> DraftState:
     teams: tuple[TeamId, TeamId] = ("A", "B")
     locked = _locks(settings, games, game.number)
-    unavailable = _unavailable(settings, catalog, locked)
-    used = {
-        team: {
-            action.character_id
-            for action in game.actions
-            if action.kind == "ban"
-            or action.team_id == team
-            or settings.rule_settings.same_character_twice == "reject"
-        }
-        for team in teams
-    }
+    retired = tuple(sorted(c.id for c in catalog if c.retired))
+    withdrawn = set(settings.disabled_characters) | set(retired)
     available = {
         team: tuple(
-            sorted(c.id for c in catalog if c.id not in set(unavailable[team]) | used[team])
+            sorted(
+                c.id
+                for c in catalog
+                if c.id not in withdrawn | locked[team] | _used(settings, game, team)
+            )
         )
         for team in teams
     }
@@ -290,7 +319,8 @@ def _base_state(
         ),
         result_pending=complete and game.winner is None and not game.voided,
         missing=() if game.voided else tuple(missing),
-        unavailable=unavailable,
+        disabled_characters=settings.disabled_characters,
+        retired_characters=retired,
         locks={team: tuple(sorted(locked[team])) for team in teams},
         available=available,
         next_turn=next_turn,
@@ -301,9 +331,17 @@ def _base_state(
 def derive_player_pool(
     state: DraftState, team_id: TeamId, declared_pool: Sequence[str]
 ) -> PlayerPool:
-    """A Player's pools follow Team availability, whoever played each Character."""
+    """A Player's pools follow Team availability, whoever played each Character.
+
+    Remaining excludes what the Team cannot use for the rest of the Series:
+    Fearless Locks, the Disabled List and Retired Characters. The current
+    Game's own bans and picks reduce Available Now only.
+    """
+    unavailable = (
+        set(state.locks[team_id]) | set(state.disabled_characters) | set(state.retired_characters)
+    )
     return PlayerPool(
-        remaining=tuple(sorted(set(declared_pool) - set(state.unavailable[team_id]))),
+        remaining=tuple(sorted(set(declared_pool) - unavailable)),
         available_now=tuple(sorted(set(declared_pool) & set(state.available[team_id]))),
     )
 
@@ -401,6 +439,14 @@ def _fingerprint(
                 )
             )
         ]
+    if rule == "wasted_ban":
+        # Added only when present, so a Fearless-only wasted ban keeps the
+        # fingerprint stored before this rule widened (2026-11-28).
+        causes += [
+            (game.id, a.model_dump()) for a in game.actions if a.character_id == action.character_id
+        ]
+        if action.character_id in settings.disabled_characters:
+            causes.append(("disabled_character", action.character_id))
     payload = {"rule": rule, "action": action.model_dump(), "causes": causes}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
@@ -415,21 +461,15 @@ def _rules(
     if action.character_id is None:
         return ()
     rules = []
-    # Picking a Disabled Character always breaks the Game Rule; banning one
-    # follows the banning-a-locked-Character setting (ADR-0016, amended 2026-11-28).
-    if action.character_id in settings.disabled_characters and (
-        action.kind == "pick" or settings.rule_settings.banning_locked == "reject"
-    ):
+    # Picking a Disabled Character breaks this Game Rule; banning one is a
+    # wasted ban (ADR-0016, amended 2026-11-28).
+    if action.kind == "pick" and action.character_id in settings.disabled_characters:
         rules.append("disabled_character")
-    state = _base_state(settings, catalog, games, game)
-    if action.kind == "pick" and action.character_id in state.locks[action.team_id]:
+    if action.kind == "pick" and action.character_id in _locks(settings, games, game.number)[
+        action.team_id
+    ]:
         rules.append("fearless_lock")
-    opponent: TeamId = "B" if action.team_id == "A" else "A"
-    if (
-        action.kind == "ban"
-        and settings.rule_settings.banning_locked == "reject"
-        and action.character_id in state.locks[opponent]
-    ):
+    if _wasted_ban_setting(settings, games, game, action) == "reject":
         rules.append("wasted_ban")
     if any(
         a.character_id == action.character_id
@@ -498,20 +538,8 @@ def derive_state(
                     carried_from=acknowledgement.carried_from if acknowledgement else (),
                 )
             )
-        opponent: TeamId = "B" if action.team_id == "A" else "A"
-        if (
-            action.kind == "ban"
-            and action.character_id is not None
-            and settings.rule_settings.banning_locked == "warn"
-            and action.character_id in state.locks[opponent]
-        ):
+        if _wasted_ban_setting(settings, games, prefix, action) == "warn":
             notices.append(Notice(turn_index=action.turn_index, rule="wasted_ban"))
-        if (
-            action.kind == "ban"
-            and action.character_id in settings.disabled_characters
-            and settings.rule_settings.banning_locked == "warn"
-        ):
-            notices.append(Notice(turn_index=action.turn_index, rule="disabled_character"))
     counts: dict[str, int] = {}
     for recorded in games:
         for ack in recorded.acknowledgements:
@@ -728,15 +756,10 @@ def _violations(series: Series, catalog: Sequence[Character]) -> set[ImpactViola
     return found
 
 
-def _series_remaining(
-    series: Series, catalog: Sequence[Character], pool: SeriesPool
-) -> tuple[str, ...]:
-    """A Player's Remaining Pool for the rest of the Series: every recorded Game counts."""
-    following = max((g.number for g in series.games), default=0) + 1
-    unavailable = _unavailable(
-        series.rule_snapshot, catalog, _locks(series.rule_snapshot, series.games, following)
-    )
-    return tuple(sorted(set(pool.declared) - set(unavailable[pool.team_id])))
+def _current_state(series: Series, catalog: Sequence[Character]) -> DraftState:
+    """The Series' current Game state; before any Game, that of an empty Game 1."""
+    game = current_game(series.games) or Game(id="", number=1, assignments=())
+    return _base_state(series.rule_snapshot, catalog, series.games, game)
 
 
 def settings_impact(
@@ -748,17 +771,19 @@ def settings_impact(
     """Compare a Series with its proposed amendment (BS-013, ADR-0013 amendment).
 
     Violations are matched by Game, turn and Game Rule. Each supplied Player is
-    listed when their Remaining Pool for the rest of the Series changes, whether
-    or not they are in a Lineup.
+    listed when their Remaining Pool in the current Game (``derive_player_pool``)
+    changes, whether or not they are in a Lineup.
     """
     old, new = _violations(before, catalog), _violations(after, catalog)
+    was_state, now_state = _current_state(before, catalog), _current_state(after, catalog)
 
     def ordered(violations: set[ImpactViolation]) -> tuple[ImpactViolation, ...]:
         return tuple(sorted(violations, key=lambda v: (v.game_number, v.game_id, v.turn_index, v.rule)))
 
     changes = []
     for pool in pools:
-        was, now = _series_remaining(before, catalog, pool), _series_remaining(after, catalog, pool)
+        was = derive_player_pool(was_state, pool.team_id, pool.declared).remaining
+        now = derive_player_pool(now_state, pool.team_id, pool.declared).remaining
         if was != now:
             changes.append(
                 RemainingChange(player_id=pool.player_id, team_id=pool.team_id, before=was, after=now)
