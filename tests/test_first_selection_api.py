@@ -407,7 +407,7 @@ def test_bs012_schema9_migration_clears_and_logs_orphan_choices(tmp_path, caplog
     with sqlite3.connect(data / "nimbus.sqlite3") as db:
         # Migration continues through the current schema (12: migrated
         # Disabled-ban Acknowledgements).
-        assert db.execute("PRAGMA user_version").fetchone() == (12,)
+        assert db.execute("PRAGMA user_version").fetchone() == (13,)
     caplog.clear()
     with (
         caplog.at_level(logging.WARNING, logger="nimbus.store"),

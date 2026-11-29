@@ -1,5 +1,6 @@
 """The local HTTP boundary for manual draft entry."""
 
+import logging
 import os
 from pathlib import Path
 from typing import Literal
@@ -10,6 +11,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from nimbus.engine import (
+    RULES_VERSION,
     acknowledge_violation,
     clear_action,
     correct_action,
@@ -25,6 +27,7 @@ from nimbus.engine import (
     propose_settings,
     record_entry,
     record_first_selection,
+    reopened_acknowledgements,
     replay_block,
     settings_impact,
     void_game,
@@ -38,6 +41,7 @@ from nimbus.models import (
     GameView,
     OverrideReason,
     Player,
+    ReopenedAcknowledgement,
     RosterTeam,
     RuleSettings,
     Series,
@@ -218,6 +222,31 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
     except ProfileLoadError as error:
         profile_error = error
 
+    if profile_error is None and store.rules_version() < RULES_VERSION:
+        # A rule change reopens Acknowledgements that stop matching; nothing is
+        # rewritten. Each is logged once and listed once in the UI (ADR-0009,
+        # amended 2026-11-29). Wait until every Series' profile loads.
+        stored = store.list_series()
+        if all(series.profile_id in loaded_profiles for series in stored):
+            reopened = [
+                item
+                for series in stored
+                for item in reopened_acknowledgements(
+                    series, loaded_profiles[series.profile_id].catalog
+                )
+            ]
+            for item in reopened:
+                logging.getLogger(__name__).warning(
+                    "Reopened %s Acknowledgement after a rules update: Series %s, Game %s (%s), "
+                    "turn %s",
+                    item.rule,
+                    item.series_id,
+                    item.game_number,
+                    item.game_id,
+                    item.turn_index + 1,
+                )
+            store.record_reopened(RULES_VERSION, reopened)
+
     profile_root = profile_dir or Path(os.environ.get("NIMBUS_PROFILE_DIR", DEFAULT_PROFILE_DIR))
 
     catalog_paths: dict[str, Path] = {}
@@ -323,6 +352,15 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
         player = player.model_copy(update={"declared_pools": pools})
         store.save_player(player)
         return player
+
+    @app.get("/api/reopened-acknowledgements")
+    def get_reopened() -> list[ReopenedAcknowledgement]:
+        return store.list_reopened()
+
+    @app.post("/api/reopened-acknowledgements/dismiss")
+    def dismiss_reopened() -> list[ReopenedAcknowledgement]:
+        store.dismiss_reopened()
+        return []
 
     @app.get("/api/teams")
     def get_teams() -> list[RosterTeam]:

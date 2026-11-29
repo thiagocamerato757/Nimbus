@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { CharacterMultiSelect } from './CharacterMultiSelect';
 import { DisabledList } from './DisabledList';
+import { ReopenedAcknowledgements } from './ReopenedAcknowledgements';
 import { SeriesSettings } from './SeriesSettings';
 import { ApiError, request, requestSnapshot } from './api';
 import { useLiveQuery } from './useLiveQuery';
@@ -312,6 +313,7 @@ export default function App() {
         </div>
         {series && <div className="badges" data-testid="series-settings"><span>{displayFormat && `${t(displayFormat.kind)} · ${displayFormat.games}`}</span><span className="fearless-badge">{t(series.rule_snapshot.fearless.id)}</span><span>{t(series.record_type)}</span>{series.patch && <span>{series.patch}</span>}</div>}
       </header>
+      {version && <ReopenedAcknowledgements version={version} onDismissed={() => { void workspace.refresh(); }} />}
       {(error || workspace.error || people.error || teams.error) && <div role="alert" className="alert">{error || errorText(workspace.error || people.error || teams.error)}{!profiles.length && <button onClick={() => void load()}>{t('retry')}</button>}</div>}
       {!!correctionImpact.length && <div role="status" data-testid="correction-impact">{correctionImpact.map(message => <p key={message}>{message}</p>)}</div>}
       {loading || (!workspace.snapshot && !workspace.error) ? <p role="status">{t('loading')}</p> : !series ? <section className="setup panel">

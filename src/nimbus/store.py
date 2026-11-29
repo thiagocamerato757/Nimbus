@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -21,6 +21,7 @@ from nimbus.models import (
     Game,
     Player,
     PlayerAssignment,
+    ReopenedAcknowledgement,
     RosterTeam,
     Series,
     TeamId,
@@ -61,7 +62,7 @@ class Store:
         with self.connection() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+            if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
                 self.create_backup("migration")
             if version == 0:
                 migration = Path(__file__).with_name("migrations") / "001_initial.sql"
@@ -163,7 +164,19 @@ class Store:
             if version == 11:
                 self._migrate_disabled_ban_acknowledgements(connection)
                 version = 12
-            if version != 12:
+            if version == 12:
+                # Existing data was acknowledged under rules version 1; the app
+                # checks for reopened Acknowledgements when the rules move on.
+                connection.executescript(
+                    "BEGIN; CREATE TABLE IF NOT EXISTS rules_version "
+                    "(id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL); "
+                    "INSERT OR IGNORE INTO rules_version VALUES (1, 1); "
+                    "CREATE TABLE IF NOT EXISTS reopened_acknowledgements "
+                    "(position INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL); "
+                    "PRAGMA user_version = 13; COMMIT;"
+                )
+                version = 13
+            if version != 13:
                 raise RuntimeError(f"Unsupported Nimbus database schema: {version}")
 
     def _migrate_disabled_ban_acknowledgements(self, connection: sqlite3.Connection) -> None:
@@ -370,6 +383,35 @@ class Store:
                 "DO UPDATE SET character_ids = excluded.character_ids",
                 (profile_id, json.dumps(character_ids)),
             )
+
+    def rules_version(self) -> int:
+        """The rules version stored Acknowledgements were last checked against."""
+        with self.connection() as connection:
+            return int(connection.execute("SELECT version FROM rules_version").fetchone()[0])
+
+    def record_reopened(
+        self, version: int, reopened: Sequence[ReopenedAcknowledgement]
+    ) -> None:
+        """Add reopened Acknowledgements to the one-time list and move to ``version``."""
+        with self.connection() as connection:
+            connection.executemany(
+                "INSERT INTO reopened_acknowledgements (item) VALUES (?)",
+                [(item.model_dump_json(),) for item in reopened],
+            )
+            connection.execute("UPDATE rules_version SET version = ?", (version,))
+
+    def list_reopened(self) -> list[ReopenedAcknowledgement]:
+        with self.connection() as connection:
+            return [
+                ReopenedAcknowledgement.model_validate_json(row["item"])
+                for row in connection.execute(
+                    "SELECT item FROM reopened_acknowledgements ORDER BY position"
+                )
+            ]
+
+    def dismiss_reopened(self) -> None:
+        with self.connection() as connection:
+            connection.execute("DELETE FROM reopened_acknowledgements")
 
     def save_rules(self, series: Series) -> None:
         with self.connection() as connection:

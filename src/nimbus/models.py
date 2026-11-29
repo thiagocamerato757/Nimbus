@@ -133,13 +133,28 @@ class Acknowledgement(Value):
     reason: OverrideReason
 
 
+MigrationOutcome = Literal["migrated", "kept_not_matching", "kept_no_action"]
+
+
 class AcknowledgementMigration(Value):
     """What a schema migration did with one stored Acknowledgement."""
 
     game_id: str
     game_number: int
     turn_index: int
-    outcome: Literal["migrated", "kept_not_matching", "kept_no_action"]
+    outcome: MigrationOutcome
+
+
+class ReopenedAcknowledgement(Value):
+    """A stored Acknowledgement that stopped matching after a rule change."""
+
+    series_id: str
+    series_label: str
+    game_id: str
+    game_number: int
+    turn_index: int
+    rule: str
+    reason: OverrideReason
 
 
 class Violation(Value):

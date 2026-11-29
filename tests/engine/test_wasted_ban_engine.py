@@ -356,3 +356,133 @@ def test_replay_carries_migrated_from_with_carried_from(
             for v in state.violations] == [
         ("wasted_ban", "acknowledged", "disabled_character", ["source"])
     ]
+
+
+# Developer decision (2026-11-29): each Game Rule's causes come from one function,
+# the Violation exists iff they are non-empty, and the fingerprint hashes that same
+# list. Under Fearless Off an earlier-Game pick creates no Lock, so it is no cause:
+# correcting it keeps a Disabled-caused wasted ban acknowledged.
+def test_earlier_game_picks_are_causes_only_when_they_lock(
+    profile, assignments, character_ids, owned_turn
+):
+    from nimbus.engine import acknowledge_violation, correct_action
+
+    character, other = character_ids[:2]
+    settings = profile.snapshot().model_copy(
+        update={"disabled_characters": (character,), "fearless": Fearless(lock_reach="none")}
+    )
+    catalog = _catalog(profile)
+    opponent_pick = owned_turn(settings, "pick", "B")
+    earlier = _entered(settings, assignments, {opponent_pick: character}, game_id="earlier")
+    ban = owned_turn(settings, "ban", "A")
+    current = _entered(settings, assignments, {ban: character}, game_id="current", number=2)
+    current = acknowledge_violation(settings, catalog, [earlier, current], current, ban,
+                                    "wasted_ban", OverrideReason(category="official_ruling"))
+    corrected = correct_action(settings, catalog, earlier, opponent_pick, other)
+    state = derive_state(settings, catalog, [corrected, current], current)
+    assert [(v.turn_index, v.rule, v.status) for v in state.violations] == [
+        (ban, "wasted_ban", "acknowledged")
+    ]
+
+
+# Under mirroring the opponent's pick of the same Character is not a cause of a
+# same-Team duplicate (ADR-0016, amended 2026-11-28): correcting it keeps the
+# duplicate acknowledged.
+def test_mirrored_opponent_pick_is_no_cause_of_a_duplicate(
+    profile, assignments, character_ids, owned_turn
+):
+    from nimbus.engine import acknowledge_violation, correct_action
+
+    character, other = character_ids[:2]
+    settings = profile.snapshot().model_copy(update={"rule_settings": profile.rule_settings.model_copy(
+        update={"same_character_twice": "allow"})})
+    catalog = _catalog(profile)
+    first = owned_turn(settings, "pick", "A")
+    mirror = owned_turn(settings, "pick", "B", after=first)
+    repeat = owned_turn(settings, "pick", "A", after=mirror)
+    game = _entered(settings, assignments, {first: character, mirror: character, repeat: character})
+    game = acknowledge_violation(settings, catalog, [game], game, repeat, "duplicate_character",
+                                 OverrideReason(category="official_ruling"))
+    corrected = correct_action(settings, catalog, game, mirror, other)
+    state = derive_state(settings, catalog, [corrected], corrected)
+    assert [(v.turn_index, v.rule, v.status) for v in state.violations] == [
+        (repeat, "duplicate_character", "acknowledged")
+    ]
+
+
+# Developer decision (2026-11-29, ADR-0009 amendment): when a rule change makes a
+# stored Acknowledgement stop matching, its Violation reopens; it is reported so
+# it can be logged and listed once in the UI. Matching and moot ones are not.
+def test_reopened_acknowledgements_are_reported(
+    profile, assignments, character_ids, owned_turn
+):
+    import hashlib
+    import json
+
+    from nimbus.engine import acknowledge_violation, reopened_acknowledgements
+    from nimbus.models import Acknowledgement, ReopenedAcknowledgement, Series, Team
+
+    character = character_ids[0]
+    settings = profile.snapshot().model_copy(update={"rule_settings": profile.rule_settings.model_copy(
+        update={"same_character_twice": "allow"})})
+    catalog = _catalog(profile)
+    first = owned_turn(settings, "pick", "A")
+    mirror = owned_turn(settings, "pick", "B", after=first)
+    repeat = owned_turn(settings, "pick", "A", after=mirror)
+    plan = {first: character, mirror: character, repeat: character}
+    current = acknowledge_violation(
+        settings, catalog, [_entered(settings, assignments, plan)],
+        _entered(settings, assignments, plan), repeat, "duplicate_character",
+        OverrideReason(category="official_ruling"),
+    )
+    # The fingerprint the earlier rule stored, which also hashed the mirrored pick.
+    action = current.actions[repeat]
+    earlier_rule = {"rule": "duplicate_character", "action": action.model_dump(),
+                    "causes": [(current.id, a.model_dump()) for a in current.actions[:repeat]
+                               if a.character_id == character]}
+    reason = OverrideReason(category="other", note="Referee")
+    stale = Acknowledgement(
+        turn_index=repeat, rule="duplicate_character", reason=reason,
+        fingerprint=hashlib.sha256(json.dumps(earlier_rule, sort_keys=True).encode()).hexdigest(),
+    )
+    moot = Acknowledgement(turn_index=first, rule="fearless_lock", reason=reason, fingerprint="x")
+    teams = (Team(id="A", name="North"), Team(id="B", name="South"))
+
+    def series(acknowledgements):
+        game = current.model_copy(update={"acknowledgements": acknowledgements})
+        return Series(id="s", profile_id=profile.id, teams=teams, our_team=None,
+                      rule_snapshot=settings, games=(game,))
+
+    assert reopened_acknowledgements(series(current.acknowledgements), catalog) == ()
+    assert reopened_acknowledgements(series((stale, moot)), catalog) == (
+        ReopenedAcknowledgement(series_id="s", series_label="North vs South",
+                                game_id=current.id, game_number=1, turn_index=repeat,
+                                rule="duplicate_character", reason=reason),
+    )
+
+
+# Developer decision (2026-11-29): a disabled_character ban Acknowledgement whose
+# ban was later corrected to a skip no longer matches; it is kept and reported.
+def test_disabled_ban_acknowledgement_on_a_skipped_ban_is_kept_and_reported(
+    profile, assignments, character_ids, next_entry
+):
+    from nimbus.engine import migrate_disabled_ban_acknowledgements
+    from nimbus.models import Acknowledgement, Series
+
+    ahri = character_ids[0]
+    settings = profile.snapshot().model_copy(update={"disabled_characters": (ahri,)})
+    empty = Game(id="g", number=1, assignments=assignments)
+    ban = next_entry(settings, empty, ahri)
+    stored = Acknowledgement(turn_index=ban.turn_index, rule="disabled_character",
+                             reason=OverrideReason(category="official_ruling"),
+                             fingerprint=_legacy(ban))
+    skipped = empty.model_copy(update={
+        "actions": (ban.model_copy(update={"character_id": None}),), "acknowledgements": (stored,)
+    })
+    series = Series(id="s", profile_id=profile.id, teams=(), our_team=None,
+                    rule_snapshot=settings, games=(skipped,))
+    migrated, report = migrate_disabled_ban_acknowledgements(series)
+    assert migrated == series
+    assert [(r.game_id, r.turn_index, r.outcome) for r in report] == [
+        ("g", ban.turn_index, "kept_not_matching")
+    ]

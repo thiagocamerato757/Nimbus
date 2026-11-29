@@ -264,7 +264,7 @@ def test_schema11_migration_keeps_disabled_ban_acknowledged(tmp_path, caplog):
     ]
     assert "does not match" in logged[1] and "no Draft Action" in logged[2]
     with sqlite3.connect(data / "nimbus.sqlite3") as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (12,)
+        assert db.execute("PRAGMA user_version").fetchone() == (13,)
         saved = json.loads(db.execute("SELECT acknowledgements FROM games WHERE id = ?",
                                       (game["id"],)).fetchone()[0])
     assert saved[1:] == kept
@@ -316,3 +316,55 @@ def test_repeated_disabled_ban_violations_are_independent_through_http(pool_work
     corrected = client.post(actions + "/0/correct", json={"character_id": other})
     assert corrected.status_code == 200, corrected.text
     assert at_turn_one(corrected) == {"wasted_ban": "acknowledged"}
+
+
+# Parent: BS-011 (a Replay copies Acknowledgements with their provenance) and the
+# developer decision (2026-11-29, provenance is a chain): a Replay of a Voided Game
+# whose Disabled-ban Acknowledgement was migrated carries migrated_from alongside
+# carried_from, through HTTP.
+def test_bs011_replay_carries_migrated_provenance_through_http(tmp_path):
+    import hashlib
+    import json
+    import sqlite3
+
+    from test_api import CurrentClient
+
+    from nimbus.api import create_app
+
+    data = tmp_path / "data"
+    reason = {"category": "official_ruling", "note": None}
+    with CurrentClient(create_app(data_dir=data)) as client:
+        created = series(client, disabled_characters=["Ahri"])
+        base = f"/api/series/{created['id']}"
+        game = client.post(base + "/games",
+                           json={"team_a_side": "blue", "first_pick_team": "A"}).json()["games"][0]
+        saved = client.post(f"{base}/games/{game['id']}/actions",
+                            json={"character_id": "Ahri", "override": reason})
+        assert saved.status_code == 201, saved.text
+        ban = saved.json()["games"][0]["actions"][0]
+        assert client.post(f"{base}/games/{game['id']}/void", json={}).status_code == 200
+    legacy = {"rule": "disabled_character", "action": ban,
+              "causes": [("disabled_character", "Ahri")]}
+    stored = [{"turn_index": 0, "rule": "disabled_character", "reason": reason,
+               "fingerprint": hashlib.sha256(
+                   json.dumps(legacy, sort_keys=True).encode()).hexdigest()}]
+    with sqlite3.connect(data / "nimbus.sqlite3") as db:
+        db.execute("UPDATE games SET acknowledgements = ? WHERE id = ?",
+                   (json.dumps(stored), game["id"]))
+        db.execute("DROP TABLE IF EXISTS rules_version")
+        db.execute("DROP TABLE IF EXISTS reopened_acknowledgements")
+        db.execute("PRAGMA user_version = 11")
+    with CurrentClient(create_app(data_dir=data)) as client:
+        replayed = client.post(f"{base}/games/{game['id']}/replay",
+                               json={"draft_choice": "copy_draft"})
+        assert replayed.status_code == 201, replayed.text
+        replay = replayed.json()["games"][-1]
+        assert client.get("/api/reopened-acknowledgements").json() == []
+    assert replay["replay_of"] == game["id"]
+    assert replay["state"]["violations"] == [{
+        "turn_index": 0, "rule": "wasted_ban", "status": "acknowledged", "reason": reason,
+        "migrated_from": "disabled_character",
+        "carried_from": [{"game_id": game["id"], "game_number": 1,
+                          "fingerprint": replay["acknowledgements"][0]["carried_from"][0][
+                              "fingerprint"]}],
+    }]

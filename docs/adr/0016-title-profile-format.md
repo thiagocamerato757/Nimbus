@@ -22,13 +22,13 @@ Live entry refuses them without an Override, and an Override records them as Ack
 
 A ban is a **Wasted Ban** (CONTEXT.md) when the opponent cannot use the Character in this Game anyway. That covers a Character:
 
-- already banned;
-- already picked (except a Character the banning Team picked under mirroring, which the opponent can still pick);
-- Fearless-locked for the opponent;
-- Disabled.
+- Fearless-locked for the opponent, for the rest of the Series;
+- Disabled, for the rest of the Series;
+- only under mirroring, already banned in this Game;
+- only under mirroring, already picked by the opponent in this Game (the banning Team's own pick is still available to the opponent).
 
-One check covers all four, and it follows `banning_locked`, which used to apply only to Fearless-locked Characters. `reject` makes it an overridable Game Rule (`wasted_ban`), `warn` accepts it with a notice and no Violation, and `allow` is silent. Independent rules give independent Violations. With `same_character_twice: reject`, a Character repeated in a Game, bans included, carries the duplicate Violation of the [ADR 0009](0009-invariants-vs-overridable-rules.md) amendment. A repeated ban is also a Wasted Ban when another cause applies (a Fearless Lock or the Disabled List). Each Violation is acknowledged separately. The in-Game repeat alone is left to the duplicate rule, and it is left out of the Wasted Ban's fingerprint ([ADR 0009](0009-invariants-vs-overridable-rules.md), amended 2026-11-29). Picking a Disabled Character always breaks its own Game Rule (`disabled_character`). A Wasted Ban caused only by a Fearless Lock keeps its stored fingerprint, so existing Acknowledgements still apply.
+One rule covers all four, and it follows `banning_locked`, which used to apply only to Fearless-locked Characters. `reject` makes it an overridable Game Rule (`wasted_ban`), `warn` accepts it with a notice and no Violation, and `allow` is silent. Independent rules give independent Violations. With `same_character_twice: reject`, a Character repeated in a Game, bans included, carries the duplicate Violation of the [ADR 0009](0009-invariants-vs-overridable-rules.md) amendment. A repeated ban is also a Wasted Ban when another cause applies (a Fearless Lock or the Disabled List). Each Violation is acknowledged separately. The in-Game repeat alone is left to the duplicate rule, and it is left out of the Wasted Ban's fingerprint ([ADR 0009](0009-invariants-vs-overridable-rules.md), amended 2026-11-29). Picking a Disabled Character always breaks its own Game Rule (`disabled_character`). A Wasted Ban caused only by a Fearless Lock keeps its stored fingerprint, so existing Acknowledgements still apply.
 
 Schema 12 migrates Acknowledgements that PR #38 stored as `disabled_character` on bans, after the usual verified backup ([ADR 0032](0032-sqlite-storage-and-backups.md)). It migrates one only while its stored fingerprint matches the legacy `disabled_character` fingerprint of the current action on its turn. That Acknowledgement becomes `wasted_ban` with the new fingerprint, keeps its reason, records its provenance (`migrated_from: disabled_character`, shown as "migrated from disabled_character") and stays acknowledged.
 
-Two kinds are kept unchanged and never deleted: one that no longer matches (its action was corrected since), and one whose turn has no Draft Action. Every case is logged, as in the orphan First Selection choice migration. Provenance is a chain: a Replay that copies a migrated Acknowledgement carries `migrated_from` alongside `carried_from`.
+Two kinds are kept unchanged and never deleted: one that no longer matches (its action was corrected since, including to a skip), and one whose turn has no Draft Action. Every case is logged, as in the orphan First Selection choice migration. Provenance is a chain: a Replay that copies a migrated Acknowledgement carries `migrated_from` alongside `carried_from`.

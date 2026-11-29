@@ -21,9 +21,25 @@ A First Selection choice without a holder is malformed data: a choice is somethi
 
 ## Amendment (2026-11-29): a fingerprint holds exactly its Violation's causes
 
-An Acknowledgement applies when rule, action and cause match exactly, so a Violation's fingerprint contains exactly the causes that produce that Violation, and nothing else. A correction then reopens an Acknowledgement only when its own causes change. Independent rules give independent Violations with independent fingerprints, so acknowledging or reopening one never touches another.
+An Acknowledgement applies when rule, action and cause match exactly. A Violation's fingerprint therefore contains exactly the causes that produce that Violation, and nothing else. The rule holds by construction, with no exception:
 
-For a repeated Character in a Game:
+- one function per Game Rule returns the list of causes of its Violation;
+- the Violation exists if and only if that list is non-empty;
+- the fingerprint is computed from that same list.
 
-- Without mirroring (`same_character_twice: reject`), the repetition produces the duplicate Violation. It is left out of the Wasted Ban's fingerprint, which keeps only its Fearless Lock and Disabled List causes. Correcting the first occurrence removes the duplicate and leaves a Wasted Ban caused by the Disabled List acknowledged.
-- With mirroring (`allow`), the repetition is itself a Wasted Ban cause and stays in its fingerprint: the earlier bans, and the opponent's picks, of that Character. The banning Team's own pick denies nothing, so it is not a cause.
+A Wasted Ban is a Violation only under `banning_locked: reject`; under `warn` the same list gives a notice instead. The check and the fingerprint never compute causes separately, because that divergence let them disagree. A correction reopens an Acknowledgement only when its own causes change, and independent rules give independent Violations.
+
+- **Fearless Lock:** the earlier-Game actions that create the Lock for the picking Team. Under Fearless Off no action creates a Lock, so none is a cause.
+- **Wasted Ban:** the earlier-Game actions that lock the Character for the opponent, and the Disabled List. Only under mirroring, the earlier bans and the opponent's picks of that Character in this Game are causes too.
+- **Duplicate:** without mirroring, every earlier occurrence in this Game. With mirroring, and for a pick only: an earlier ban or the same Team's earlier pick. A mirrored pick by the opponent is not a cause.
+- **Disabled Character:** for a pick, the Character being on the Disabled List.
+
+Without mirroring, a repetition produces the duplicate Violation, so it stays out of the Wasted Ban's fingerprint. With mirroring, it is a Wasted Ban cause and stays in it.
+
+## Amendment (2026-11-29): a rule change reopens, never rewrites
+
+When a rule change makes a stored Acknowledgement stop matching, its Violation reopens. Nimbus never recomputes stored fingerprints to keep an Acknowledgement acknowledged, so reopening never stores wrong data.
+
+On the first start after a rules update (`RULES_VERSION` in the engine), every reopened Acknowledgement is logged. The UI shows a one-time list of what reopened until the analyst dismisses it, and each Violation can then be acknowledged again.
+
+The schema-12 migration of Disabled-ban Acknowledgements ([ADR 0016](0016-title-profile-format.md), amended 2026-11-28) predates this policy and stays. No further fingerprint-recomputing migrations are added.

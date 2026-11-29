@@ -5,8 +5,8 @@ No database, profile loader or Title identifiers belong at this seam.
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
-from typing import Literal, NamedTuple
+from collections.abc import Callable, Mapping, Sequence
+from typing import NamedTuple
 
 from nimbus.models import (
     Acknowledgement,
@@ -18,11 +18,13 @@ from nimbus.models import (
     DraftState,
     Game,
     ImpactViolation,
+    MigrationOutcome,
     NextTurn,
     Notice,
     OverrideReason,
     PlayerPool,
     RemainingChange,
+    ReopenedAcknowledgement,
     RuleSnapshot,
     Series,
     SeriesPool,
@@ -202,68 +204,193 @@ def _turn_owner(game: Game, turn: Turn) -> TeamId | None:
     return owners[0] if len(owners) == 1 else None
 
 
+Cause = tuple[str, object]
+
+
+def _opponent(team: TeamId) -> TeamId:
+    return "B" if team == "A" else "A"
+
+
+def _creates_lock(
+    settings: RuleSnapshot, number: int, earlier: Game, action: DraftAction, team: TeamId
+) -> bool:
+    """Whether ``action`` of ``earlier`` locks its Character for ``team`` in Game ``number``."""
+    variant = settings.fearless
+    return (
+        earlier.number < number
+        and (not earlier.voided or settings.rule_settings.voided_games_count)
+        and action.character_id is not None
+        and (action.kind == "pick" or variant.lock_sources == "picks_and_bans")
+        and (
+            variant.lock_reach == "both_teams"
+            or (variant.lock_reach == "picking_team" and action.team_id == team)
+        )
+    )
+
+
 def _locks(
     settings: RuleSnapshot, games: Sequence[Game], number: int
 ) -> dict[TeamId, set[str]]:
     """Fearless Locks each Team carries into the Game numbered ``number``."""
     teams: tuple[TeamId, TeamId] = ("A", "B")
-    locked: dict[TeamId, set[str]] = {team: set() for team in teams}
-    variant = settings.fearless
-    for earlier in games:
-        if earlier.number >= number or (
-            earlier.voided and not settings.rule_settings.voided_games_count
-        ):
-            continue
-        for action in earlier.actions:
-            if action.character_id is None:
-                continue
-            if action.kind == "ban" and variant.lock_sources != "picks_and_bans":
-                continue
-            for team in teams:
-                if variant.lock_reach == "both_teams" or (
-                    variant.lock_reach == "picking_team" and action.team_id == team
-                ):
-                    locked[team].add(action.character_id)
-    return locked
-
-
-def _unusable_in_game(settings: RuleSnapshot, game: Game, team: TeamId) -> set[str]:
-    """Characters ``game``'s recorded actions make unusable for ``team`` in that Game:
-    every ban, the Team's own picks and, without mirroring, the opponent's picks."""
     return {
-        action.character_id
-        for action in game.actions
-        if action.character_id is not None
-        and (
-            action.kind == "ban"
-            or action.team_id == team
-            or settings.rule_settings.same_character_twice == "reject"
-        )
+        team: {
+            action.character_id
+            for earlier in games
+            for action in earlier.actions
+            if action.character_id is not None
+            and _creates_lock(settings, number, earlier, action, team)
+        }
+        for team in teams
     }
 
 
-def _wasted_ban_setting(
-    settings: RuleSnapshot, games: Sequence[Game], game: Game, action: DraftAction
-) -> Literal["allow", "warn", "reject"] | None:
-    """The banning setting that applies when ``action`` is a wasted ban, else None.
+def _lock_causes(
+    settings: RuleSnapshot, games: Sequence[Game], number: int, team: TeamId, character: str
+) -> list[Cause]:
+    """The earlier-Game actions that lock ``character`` for ``team``: a Lock's causes."""
+    return [
+        (earlier.id, action.model_dump())
+        for earlier in games
+        for action in earlier.actions
+        if action.character_id == character
+        and _creates_lock(settings, number, earlier, action, team)
+    ]
 
-    A ban is wasted when the opponent cannot use the Character in this Game
-    anyway: already banned, already picked (unless mirroring keeps it for the
-    opponent), Fearless-locked for the opponent, or Disabled. It follows
-    ``banning_locked`` (ADR-0016, amended 2026-11-28). Without mirroring, a
-    Character repeated in the Game carries the duplicate Game Rule (ADR-0009);
-    that in-Game cause is left to it, and the ban is also wasted only through
-    another cause. Independent rules give independent Violations.
+
+def _denies(settings: RuleSnapshot, earlier: DraftAction, team: TeamId) -> bool:
+    """Whether an earlier action in the same Game makes its Character unusable for
+    ``team``: every ban, the Team's own picks and, without mirroring, any pick."""
+    return (
+        earlier.kind == "ban"
+        or earlier.team_id == team
+        or settings.rule_settings.same_character_twice == "reject"
+    )
+
+
+def _unusable_in_game(settings: RuleSnapshot, game: Game, team: TeamId) -> set[str]:
+    """Characters ``game``'s recorded actions make unusable for ``team`` in that Game."""
+    return {
+        action.character_id
+        for action in game.actions
+        if action.character_id is not None and _denies(settings, action, team)
+    }
+
+
+# One function per Game Rule returns exactly the causes that produce its
+# Violation (ADR-0009, amended 2026-11-29). The Violation exists iff the list is
+# non-empty, and its fingerprint hashes that same list, so the check and the
+# fingerprint can never disagree. ``game`` holds the actions before ``action``.
+
+
+def _disabled_character_causes(
+    settings: RuleSnapshot, games: Sequence[Game], game: Game, action: DraftAction
+) -> list[Cause]:
+    """Picking a Disabled Character (banning one is a Wasted Ban)."""
+    if action.kind == "pick" and action.character_id in settings.disabled_characters:
+        return [("disabled_character", action.character_id)]
+    return []
+
+
+def _fearless_lock_causes(
+    settings: RuleSnapshot, games: Sequence[Game], game: Game, action: DraftAction
+) -> list[Cause]:
+    """Picking a Character locked for the picking Team."""
+    if action.kind != "pick" or action.character_id is None:
+        return []
+    return _lock_causes(settings, games, game.number, action.team_id, action.character_id)
+
+
+def _wasted_ban_causes(
+    settings: RuleSnapshot, games: Sequence[Game], game: Game, action: DraftAction
+) -> list[Cause]:
+    """Banning a Character the opponent cannot pick in this Game anyway (CONTEXT.md).
+
+    Causes for the rest of the Series: the opponent's Fearless Lock and the
+    Disabled List. In-Game causes count only under mirroring (earlier bans and
+    the opponent's picks); without it a repetition is ``duplicate_character``'s.
+    Each is added only when present, so a Wasted Ban caused only by a Fearless
+    Lock keeps the fingerprint stored before this rule widened (2026-11-28).
     """
     character = action.character_id
     if action.kind != "ban" or character is None:
-        return None
-    rules = settings.rule_settings
-    opponent: TeamId = "B" if action.team_id == "A" else "A"
-    unusable = _locks(settings, games, game.number)[opponent] | set(settings.disabled_characters)
-    if rules.same_character_twice == "allow":
-        unusable |= _unusable_in_game(settings, game, opponent)
-    return rules.banning_locked if character in unusable else None
+        return []
+    opponent = _opponent(action.team_id)
+    causes = _lock_causes(settings, games, game.number, opponent, character)
+    if settings.rule_settings.same_character_twice == "allow":
+        causes += [
+            (game.id, a.model_dump())
+            for a in game.actions
+            if a.character_id == character and _denies(settings, a, opponent)
+        ]
+    if character in settings.disabled_characters:
+        causes.append(("disabled_character", character))
+    return causes
+
+
+def _duplicate_character_causes(
+    settings: RuleSnapshot, games: Sequence[Game], game: Game, action: DraftAction
+) -> list[Cause]:
+    """A Character repeated in this Game: without mirroring any earlier occurrence;
+    with it, for a pick only, an earlier ban or the same Team's earlier pick."""
+    mirroring = settings.rule_settings.same_character_twice == "allow"
+    if mirroring and action.kind != "pick":
+        return []
+    return [
+        (game.id, a.model_dump())
+        for a in game.actions
+        if a.character_id == action.character_id
+        and (not mirroring or a.kind == "ban" or a.team_id == action.team_id)
+    ]
+
+
+_RULE_CAUSES: dict[
+    str, Callable[[RuleSnapshot, Sequence[Game], Game, DraftAction], list[Cause]]
+] = {
+    "disabled_character": _disabled_character_causes,
+    "fearless_lock": _fearless_lock_causes,
+    "wasted_ban": _wasted_ban_causes,
+    "duplicate_character": _duplicate_character_causes,
+}
+GAME_RULES = frozenset(_RULE_CAUSES)
+
+
+def _causes(
+    settings: RuleSnapshot, rule: str, games: Sequence[Game], game: Game, action: DraftAction
+) -> list[Cause]:
+    if action.character_id is None:
+        return []
+    return _RULE_CAUSES[rule](settings, games, game, action)
+
+
+def _violated(
+    settings: RuleSnapshot, games: Sequence[Game], game: Game, action: DraftAction
+) -> dict[str, list[Cause]]:
+    """Each Game Rule ``action`` breaks, in rule order, with exactly its causes.
+
+    A Wasted Ban is a Violation only under ``banning_locked: reject``; under
+    ``warn`` the same causes give a notice instead (``_wasted_ban_notice``).
+    """
+    violated = {}
+    for rule in _RULE_CAUSES:
+        causes = _causes(settings, rule, games, game, action)
+        if causes and (rule != "wasted_ban" or settings.rule_settings.banning_locked == "reject"):
+            violated[rule] = causes
+    return violated
+
+
+def _wasted_ban_notice(
+    settings: RuleSnapshot, games: Sequence[Game], game: Game, action: DraftAction
+) -> bool:
+    return settings.rule_settings.banning_locked == "warn" and bool(
+        _causes(settings, "wasted_ban", games, game, action)
+    )
+
+
+def _fingerprint(rule: str, action: DraftAction, causes: Sequence[Cause]) -> str:
+    """The hash an Acknowledgement stores: its rule, action and exact causes."""
+    payload = {"rule": rule, "action": action.model_dump(), "causes": list(causes)}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
 def _base_state(
@@ -348,8 +475,7 @@ def validate_action(
     action: "DraftAction",
 ) -> str | None:
     """Return the first Game Rule rejection without recording an action."""
-    rules = _rules(settings, catalog, games, game, action)
-    return rules[0] if rules else None
+    return next(iter(_violated(settings, games, game, action)), None)
 
 
 def structural_error(
@@ -399,93 +525,6 @@ def check_entry(
     return validate_action(settings, catalog, games, game, action)
 
 
-GAME_RULES = {"fearless_lock", "wasted_ban", "duplicate_character", "disabled_character"}
-
-
-def _fingerprint(
-    settings: RuleSnapshot, rule: str, games: Sequence[Game], game: Game, action: DraftAction
-) -> str:
-    causes: list[tuple[str, object]]
-    if rule == "disabled_character":
-        causes = [("disabled_character", action.character_id)]
-    elif rule == "duplicate_character":
-        causes = [
-            (game.id, a.model_dump()) for a in game.actions if a.character_id == action.character_id
-        ]
-    else:
-        causes = [
-            (g.id, a.model_dump())
-            for g in games
-            if g.number < game.number
-            and (not g.voided or settings.rule_settings.voided_games_count)
-            for a in g.actions
-            if a.character_id == action.character_id
-            and (a.kind == "pick" or settings.fearless.lock_sources == "picks_and_bans")
-            and (
-                settings.fearless.lock_reach == "both_teams"
-                or a.team_id
-                == (
-                    action.team_id
-                    if rule == "fearless_lock"
-                    else "B"
-                    if action.team_id == "A"
-                    else "A"
-                )
-            )
-        ]
-    if rule == "wasted_ban":
-        # A fingerprint holds exactly the causes that produce its Violation
-        # (ADR-0009, amended 2026-11-29). In-Game causes count only under
-        # mirroring: without it a repetition is duplicate_character's cause, and
-        # with it only bans and the opponent's picks deny the opponent. Each cause
-        # is added only when present, so a Fearless-only wasted ban keeps the
-        # fingerprint stored before this rule widened (2026-11-28).
-        opponent: TeamId = "B" if action.team_id == "A" else "A"
-        if settings.rule_settings.same_character_twice == "allow":
-            causes += [
-                (game.id, a.model_dump())
-                for a in game.actions
-                if a.character_id == action.character_id
-                and (a.kind == "ban" or a.team_id == opponent)
-            ]
-        if action.character_id in settings.disabled_characters:
-            causes.append(("disabled_character", action.character_id))
-    payload = {"rule": rule, "action": action.model_dump(), "causes": causes}
-    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
-
-
-def _rules(
-    settings: RuleSnapshot,
-    catalog: Sequence[Character],
-    games: Sequence[Game],
-    game: Game,
-    action: DraftAction,
-) -> tuple[str, ...]:
-    if action.character_id is None:
-        return ()
-    rules = []
-    # Picking a Disabled Character breaks this Game Rule; banning one is a
-    # wasted ban (ADR-0016, amended 2026-11-28).
-    if action.kind == "pick" and action.character_id in settings.disabled_characters:
-        rules.append("disabled_character")
-    if action.kind == "pick" and action.character_id in _locks(settings, games, game.number)[
-        action.team_id
-    ]:
-        rules.append("fearless_lock")
-    if _wasted_ban_setting(settings, games, game, action) == "reject":
-        rules.append("wasted_ban")
-    if any(
-        a.character_id == action.character_id
-        and (
-            settings.rule_settings.same_character_twice == "reject"
-            or (action.kind == "pick" and (a.kind == "ban" or a.team_id == action.team_id))
-        )
-        for a in game.actions
-    ):
-        rules.append("duplicate_character")
-    return tuple(rules)
-
-
 def record_entry(
     settings: RuleSnapshot,
     catalog: Sequence[Character],
@@ -498,13 +537,13 @@ def record_entry(
     if error and (error not in GAME_RULES or reason is None):
         raise ValueError(error)
     acknowledgements = game.acknowledgements
-    for rule in _rules(settings, catalog, games, game, action):
+    for rule, causes in _violated(settings, games, game, action).items():
         if reason is not None:
             acknowledgements += (
                 Acknowledgement(
                     turn_index=action.turn_index,
                     rule=rule,
-                    fingerprint=_fingerprint(settings, rule, games, game, action),
+                    fingerprint=_fingerprint(rule, action, causes),
                     reason=reason,
                 ),
             )
@@ -521,14 +560,15 @@ def derive_state(
     notices = []
     for index, action in enumerate(game.actions):
         prefix = game.model_copy(update={"actions": game.actions[:index]})
-        for rule in _rules(settings, catalog, games, prefix, action):
+        for rule, causes in _violated(settings, games, prefix, action).items():
+            fingerprint = _fingerprint(rule, action, causes)
             acknowledgement = next(
                 (
                     a
                     for a in game.acknowledgements
                     if a.turn_index == action.turn_index
                     and a.rule == rule
-                    and a.fingerprint == _fingerprint(settings, rule, games, prefix, action)
+                    and a.fingerprint == fingerprint
                 ),
                 None,
             )
@@ -542,7 +582,7 @@ def derive_state(
                     migrated_from=acknowledgement.migrated_from if acknowledgement else None,
                 )
             )
-        if _wasted_ban_setting(settings, games, prefix, action) == "warn":
+        if _wasted_ban_notice(settings, games, prefix, action):
             notices.append(Notice(turn_index=action.turn_index, rule="wasted_ban"))
     counts: dict[str, int] = {}
     for recorded in games:
@@ -596,12 +636,13 @@ def acknowledge_violation(
         if action.turn_index != turn_index:
             continue
         prefix = game.model_copy(update={"actions": game.actions[:index]})
-        if rule not in _rules(settings, catalog, games, prefix, action):
+        violated = _violated(settings, games, prefix, action)
+        if rule not in violated:
             break
         acknowledgement = Acknowledgement(
             turn_index=turn_index,
             rule=rule,
-            fingerprint=_fingerprint(settings, rule, games, prefix, action),
+            fingerprint=_fingerprint(rule, action, violated[rule]),
             reason=reason,
         )
         return game.model_copy(
@@ -683,21 +724,23 @@ def create_replay(
         original_prefix = source.model_copy(update={"actions": source.actions[: action.turn_index]})
         mapped_prefix = original_prefix.model_copy(update={"id": replay.id})
         acknowledgements = replay.acknowledgements
-        for rule in _rules(settings, catalog, games, replay, action):
+        for rule, causes in _violated(settings, games, replay, action).items():
+            in_source = _fingerprint(
+                rule, action, _causes(settings, rule, games, original_prefix, action)
+            )
             original = next(
                 (
                     a
                     for a in source.acknowledgements
                     if a.turn_index == action.turn_index
                     and a.rule == rule
-                    and a.fingerprint
-                    == _fingerprint(settings, rule, games, original_prefix, action)
+                    and a.fingerprint == in_source
                 ),
                 None,
             )
-            fingerprint = _fingerprint(settings, rule, games, replay, action)
+            fingerprint = _fingerprint(rule, action, causes)
             if original is not None and fingerprint == _fingerprint(
-                settings, rule, games, mapped_prefix, action
+                rule, action, _causes(settings, rule, games, mapped_prefix, action)
             ):
                 acknowledgements += (
                     Acknowledgement(
@@ -830,11 +873,13 @@ def migrate_disabled_ban_acknowledgements(
                 None,
             )
             action = game.actions[index] if index is not None else None
-            if action is not None and (action.kind != "ban" or action.character_id is None):
+            if action is not None and action.kind != "ban":
                 acknowledgements.append(acknowledgement)  # A Disabled pick keeps its rule.
                 continue
-            outcome: Literal["migrated", "kept_not_matching", "kept_no_action"] = "kept_no_action"
-            if action is not None and index is not None:
+            outcome: MigrationOutcome = "kept_no_action"
+            if action is not None and action.character_id is None:
+                outcome = "kept_not_matching"  # The ban was corrected to a skip since.
+            elif action is not None and action.character_id is not None and index is not None:
                 disabled = dict.fromkeys(
                     (*series.rule_snapshot.disabled_characters, action.character_id)
                 )
@@ -842,7 +887,10 @@ def migrate_disabled_ban_acknowledgements(
                     update={"disabled_characters": tuple(disabled)}
                 )
                 prefix = game.model_copy(update={"actions": game.actions[:index]})
-                legacy = _fingerprint(settings, "disabled_character", series.games, prefix, action)
+                # The format PR #38 stored, frozen here: rule, action, Disabled cause.
+                legacy = _fingerprint(
+                    "disabled_character", action, [("disabled_character", action.character_id)]
+                )
                 outcome = "kept_not_matching"
                 if acknowledgement.fingerprint == legacy:
                     outcome = "migrated"
@@ -850,7 +898,9 @@ def migrate_disabled_ban_acknowledgements(
                         update={
                             "rule": "wasted_ban",
                             "fingerprint": _fingerprint(
-                                settings, "wasted_ban", series.games, prefix, action
+                                "wasted_ban",
+                                action,
+                                _causes(settings, "wasted_ban", series.games, prefix, action),
                             ),
                             "migrated_from": "disabled_character",
                         }
@@ -866,3 +916,49 @@ def migrate_disabled_ban_acknowledgements(
             acknowledgements.append(acknowledgement)
         games.append(game.model_copy(update={"acknowledgements": tuple(acknowledgements)}))
     return series.model_copy(update={"games": tuple(games)}), tuple(report)
+
+
+RULES_VERSION = 2
+"""Bump whenever a Game Rule's causes, and so its fingerprints, change.
+
+Version 2 (2026-11-29): exact causes per rule (ADR-0009, amended 2026-11-29).
+"""
+
+
+def reopened_acknowledgements(
+    series: Series, catalog: Sequence[Character]
+) -> tuple[ReopenedAcknowledgement, ...]:
+    """Stored Acknowledgements whose Violation is open again after a rule change.
+
+    Each one has the same turn and rule as an Open Violation, but its stored
+    fingerprint no longer matches that Violation's causes. Nothing is rewritten:
+    the Violation simply reopens (ADR-0009, amended 2026-11-29).
+    """
+    label = " vs ".join(team.name for team in series.teams)
+    found = []
+    for game in series.games:
+        state = derive_state(series.rule_snapshot, catalog, series.games, game)
+        for violation in state.violations:
+            if violation.status != "open":
+                continue
+            stored = next(
+                (
+                    a
+                    for a in game.acknowledgements
+                    if a.turn_index == violation.turn_index and a.rule == violation.rule
+                ),
+                None,
+            )
+            if stored is not None:
+                found.append(
+                    ReopenedAcknowledgement(
+                        series_id=series.id,
+                        series_label=label,
+                        game_id=game.id,
+                        game_number=game.number,
+                        turn_index=violation.turn_index,
+                        rule=violation.rule,
+                        reason=stored.reason,
+                    )
+                )
+    return tuple(found)
