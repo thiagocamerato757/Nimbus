@@ -820,3 +820,58 @@ Task: apply the developer's three decisions on the PR #39 review and add the mis
     - Naming: `_used` returns what is unusable; `test_bs009_duplicate_allow_creates_no_violation` now asserts a Violation; `reason`/`REASONS` clash with the Override reason.
     - Unused for now: no frontend code reads `disabled_characters` or `retired_characters` yet.
 - **Fixes after review:** none yet; awaiting the developer.
+
+## PR #39 round three and its pre-merge review — 2026-11-28 to 2026-11-29
+
+Task: apply the developer's decisions on round two (commit `0b3dea4`):
+
+- migrate Disabled-ban Acknowledgements;
+- give a repeated ban independent duplicate and wasted-ban Violations;
+- restore the lost test;
+- rename `_used`, the BS-009 test and the wasted-ban test's "reason";
+- add one `DraftState` method for the Remaining exclusions;
+- define "Wasted ban" in CONTEXT.md;
+- add #35 item 19.
+
+Then review only this round (`babdab9...0b3dea4`) under the same stopping rule.
+
+- **Roles:** the primary Claude Code agent did the work; two read-only subagents reviewed the round.
+- **Time:**
+  - Work ran from 2026-11-28T18:06:54Z to the push at 18:18:12Z (about 11 min). This includes one full Python run (3.7 min) and one full Playwright run (2.6 min).
+  - Both reviewers stopped early on an API rate limit (the 5-hour usage limit, HTTP 429), shortly after they started. **Pause:** they waited until the developer said "continue", then resumed at 2026-11-29T01:48:53Z. The pause is wall time with no work and is not counted as effort.
+  - After the resume, Standards took 80.3s and Spec 189.3s, as reported at completion.
+- **Usage:**
+  - Standards reviewer: 67,379 tokens, 5 tool calls.
+  - Spec reviewer: 72,996 tokens, 15 tool calls.
+  - These counts were reported when each reviewer completed. Whether they include the segment before the failure is not stated.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Process note:** the primary agent answered the previous two turns in French, which no repository instruction asked for. `AGENTS.md` has no Language rule. Replies are now in Brazilian Portuguese, as the developer asked.
+- **Test first:**
+  - Independent Violations failed for the Fearless and Disabled causes on both profiles.
+  - `migrate_disabled_ban_acknowledgements` and `DraftState.unavailable_for_series` were missing.
+  - The schema-12 API test failed: the migrated ban was `wasted_ban` `open`.
+  - The restored Disabled-pick test passed straight away. That is expected: it restores coverage, not behaviour.
+- **Pre-existing tests changed:**
+  - `test_bs009_duplicate_allow_creates_no_violation` was renamed only.
+  - The schema-9 migration test's expected version went from 11 to 12.
+  - Round two's "repeated ban is only a duplicate" test was replaced; decision 2 deliberately reverses it. Its no-other-cause case is kept.
+- **Validation:**
+  - Python: 435 tests passed.
+  - Playwright: 31 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy, Ruff and `git diff --check` are clean.
+- **Claude review of round three: completed before merge, changes requested. The stopping rule applies, so the PR is not merged and the branch is kept.**
+  - **Spec** (it agreed that BS-010 and the ADR 0009 amendment do not contradict decision 2):
+    - (1) **Reproduced by the primary agent.** The migration also acknowledges a stale legacy Acknowledgement. When the banned turn was later corrected to another Disabled Character, the old Acknowledgement (which no longer applied) is migrated with the current action's fingerprint and becomes acknowledged, carrying the earlier note.
+    - (2) **Reproduced.** Under `reject` for duplicates, the `wasted_ban` fingerprint still includes the in-Game repeat. Correcting the earlier occurrence therefore reopens an acknowledged wasted ban whose Disabled cause did not change. The two rules are not fully independent.
+    - (3) Found by reading the code: `create_replay` does not carry `migrated_from` into a Replay.
+    - Notes: no API test covers independent Violations, and an Acknowledgement whose turn has no action stays unmigrated without a log entry.
+  - **Standards:** no documented-standard violation.
+    - CONTEXT.md: "for the rest of the Series" now names two sets, since the wasted-ban check leaves Retired Characters out while Remaining includes them. "Follows the banning setting" is not true for in-Game repeats under `reject`. The entry is in sentence case, unlike the other terms.
+    - Duplication: the migration repeats `save_acknowledgements`, and its double `zip` works out again what changed.
+    - The engine now holds schema-numbered migration logic.
+    - `_base_state` builds `DraftState` in two phases.
+    - Provenance fields are copied one by one from Acknowledgement to Violation (Data Clump).
+    - The legacy fingerprint is built by hand in two tests, and imports inside test functions are inconsistent.
+- **Fixes after review:** none yet; awaiting the developer.
