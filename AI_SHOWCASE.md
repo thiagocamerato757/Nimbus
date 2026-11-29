@@ -926,3 +926,63 @@ Then review only this round (`810e1ad...70cf8c5`) under the same stopping rule.
       - the test helper `_entered` nearly copies `drafted` and adds a fourth `owner` map, and `_settings` hard-codes mirroring;
       - the names `_entered`, `_legacy` and `every`, more inline imports, and one test comment that is wrong for the Fearless case.
 - **Fixes after review:** none yet; awaiting the developer.
+
+## PR #39 round five and its pre-merge review — 2026-11-29
+
+Task: apply the developer's decisions on round four (commit `155afdc`):
+
+- one cause function per Game Rule (the Violation exists iff its causes are non-empty; the fingerprint hashes the same list);
+- the policy that a rule change reopens Acknowledgements, logs each one and lists them once in the UI, never rewriting stored fingerprints;
+- a skipped ban counts as `kept_not_matching`;
+- the docs and list fixes, and the `AGENTS.md` exception for localized content;
+- a BS-011 provenance API test;
+- the remaining Standards judgement calls moved to #35 (items 20 to 26).
+
+The stopping rule for this round: if no Spec finding is reproduced, merge.
+
+- **Roles:** the primary Claude Code agent did the work; two read-only subagents reviewed the round.
+- **Time:**
+  - Work ran from 02:19:31Z to the push at 02:35:21Z (about 16 min). This includes one full Python run (3.8 min) and one full Playwright run (3.2 min).
+  - The reviewers ran in parallel from 02:35:21Z: Standards took 198.9s, Spec 588.2s.
+- **Usage:**
+  - Standards reviewer: 90,149 tokens, 18 tool calls.
+  - Spec reviewer: 116,806 tokens, 35 tool calls.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Test first:**
+  - Eight engine cases failed before the change (four tests on both profiles): Fearless Off lock causes, the mirrored opponent pick as a duplicate cause, the missing `reopened_acknowledgements`, and the skip case.
+  - The API tests failed: the reopen endpoint returned 404 and the schema was still 12.
+  - The new `reopened.spec.ts` journey failed against the previous frontend (element not found) and passed with the change.
+- **Unplanned fixes:**
+  - A second engine-edit script stopped on a step the first script had already done; it was re-run without that step, and nothing was half-applied.
+  - Ruff removed an unused `Literal` import and sorted imports.
+  - A blank line at the end of a file was removed, and a dead retry branch in the new reopen test was removed.
+- **Validation:**
+  - Python: 459 tests passed.
+  - Playwright: 32 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy, Ruff and `git diff --check` are clean.
+- **Claude review of round five: completed before merge. A Spec finding was reproduced, so the stopping rule applies: the PR is not merged and the branch is kept.**
+  - **Spec, REPRODUCED** by the reviewer over HTTP and by the primary agent at the engine. `reopened_acknowledgements` lists, as reopened by a rules update, any Open Violation that has a stored Acknowledgement on the same turn and rule. That includes Acknowledgements the analyst's own correction had already made stale. Example: an acknowledged Disabled pick of Ahri corrected to Annie; the `disabled_character` causes are the same in both rules versions. The log line and the UI hint ("A rules update changed what causes these Violations") are then false, and every later `RULES_VERSION` bump would sweep in all such Acknowledgements.
+  - **The reviewer also confirmed** that:
+    - every rule path goes through the per-rule cause functions, and `_locks` and the lock causes share `_creates_lock`;
+    - a differential run of 4000 random Series against the previous engine showed identical Violations and notices, with fingerprints changing only for `duplicate_character` under `allow` and `wasted_ban` under Fearless Off (the two intended cases);
+    - nothing stored is rewritten, each item is logged once, and the check waits when a profile fails to load.
+  - **Spec observations:**
+    - a Replay and its Voided source show identical "Game N · turn T" lines;
+    - `README.md:316` still lists the in-Game causes without the mirroring condition;
+    - the list surviving a restart until dismissed, and the logging of the skip case at the store seam, are untested;
+    - the BS-011 API test runs on one profile only;
+    - a test comment still says "(12: …)";
+    - #35 credits this round with the double-`zip` fix, which was already in round four.
+  - **Standards:**
+    - Hard: the persisted `series_label` (" vs " joined in the engine) is shown as-is, skipping the existing `vs` translation key (ADR 0024).
+    - Judgement calls:
+      - `_duplicate_character_causes` repeats `_denies`, and the in-Game cause comprehension appears twice;
+      - `reopened_acknowledgements` repeats `_violations`' loop, and the Acknowledgement lookup now appears three times;
+      - Data Clumps in `game_id`/`game_number`/`turn_index`/`rule` and in the frontend `reason` union;
+      - the startup reconciliation was added to `create_app`;
+      - three more hand-built fingerprint hashes in tests (and the name `earlier_rule`);
+      - a bold "Duplicate" in ADR 0009 reads like a glossary term;
+      - `validate_action` ignores `catalog`.
+- **Fixes after review:** none yet; awaiting the developer.
