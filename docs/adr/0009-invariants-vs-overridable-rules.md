@@ -18,3 +18,12 @@ When the Series' rules prohibit the same Character more than once in a Game, eve
 ## Amendment (2026-11-27): a First Selection choice without a holder
 
 A First Selection choice without a holder is malformed data: a choice is something a holder made, so it means nothing on its own. It is a Structural Invariant, not a Game Rule: no league could allow it, and it can never be overridden. It is rejected with `choice_without_holder` at Start Game, Replay and timeline edits, and a database migration clears any such choice already stored, logging each one, so the invariant holds for all stored data. Leaving the holder and the choice empty is still always allowed ([ADR 0006](0006-first-selection-recorded-not-enforced.md)).
+
+## Amendment (2026-11-29): a fingerprint holds exactly its Violation's causes
+
+An Acknowledgement applies when rule, action and cause match exactly, so a Violation's fingerprint contains exactly the causes that produce that Violation, and nothing else. A correction then reopens an Acknowledgement only when its own causes change. Independent rules give independent Violations with independent fingerprints, so acknowledging or reopening one never touches another.
+
+For a repeated Character in a Game:
+
+- Without mirroring (`same_character_twice: reject`), the repetition produces the duplicate Violation. It is left out of the Wasted Ban's fingerprint, which keeps only its Fearless Lock and Disabled List causes. Correcting the first occurrence removes the duplicate and leaves a Wasted Ban caused by the Disabled List acknowledged.
+- With mirroring (`allow`), the repetition is itself a Wasted Ban cause and stays in its fingerprint: the earlier bans, and the opponent's picks, of that Character. The banning Team's own pick denies nothing, so it is not a cause.

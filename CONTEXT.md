@@ -193,8 +193,8 @@ A condition recorded draft data must always satisfy to make sense at all. It can
 A restriction on Draft Actions that comes from the Series' rule settings, such as a Fearless Lock or its Disabled List. It can be overridden by the analyst.
 _Avoid_: Constraint, invariant
 
-**Wasted ban**:
-A ban of a Character the opponent cannot pick in this Game anyway: one unavailable to the opponent for the rest of the Series (a Fearless Lock or the Disabled List), or one already banned or picked in this Game. Under mirroring, a Character the banning Team picked is still available to the opponent, so banning it is not wasted. It follows the Series' setting for banning a Fearless-locked Character.
+**Wasted Ban**:
+A ban of a Character the opponent cannot pick in this Game anyway. Its cause is either unavailability for the rest of the Series (a Fearless Lock on the opponent, or the Disabled List) or, only when the Series allows mirroring, an earlier entry in this Game (the Character already banned, or already picked by the opponent). Without mirroring, a Character repeated in this Game is a duplicate instead, and a repeated ban with a Series-wide cause is both. Retirement is never a cause. A Wasted Ban follows the Series' setting for banning a Fearless-locked Character.
 _Avoid_: Locked ban (only one of its causes)
 
 **Override**:
@@ -249,7 +249,7 @@ A Character permanently withdrawn from a Title. Past records still show it, but 
 _Avoid_: Removed, deleted
 
 **Disabled Character**:
-A Character temporarily barred from one Series, as when a league switches off a new or bugged one. Picking it breaks a Game Rule; banning it is a wasted ban, which follows the Series' setting for banning a Fearless-locked Character.
+A Character temporarily barred from one Series, as when a league switches off a new or bugged one. Picking it breaks a Game Rule; banning it is a Wasted Ban.
 _Avoid_: Retired
 
 **Disabled List**:

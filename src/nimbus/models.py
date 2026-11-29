@@ -133,6 +133,15 @@ class Acknowledgement(Value):
     reason: OverrideReason
 
 
+class AcknowledgementMigration(Value):
+    """What a schema migration did with one stored Acknowledgement."""
+
+    game_id: str
+    game_number: int
+    turn_index: int
+    outcome: Literal["migrated", "kept_not_matching", "kept_no_action"]
+
+
 class Violation(Value):
     carried_from: tuple[CarriedAcknowledgement, ...] = Field(default=(), exclude_if=lambda v: not v)
     migrated_from: str | None = Field(default=None, exclude_if=lambda v: v is None)

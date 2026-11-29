@@ -227,10 +227,21 @@ def test_schema11_migration_keeps_disabled_ban_acknowledged(tmp_path, caplog):
         ban = saved.json()["games"][0]["actions"][0]
     legacy = {"rule": "disabled_character", "action": ban,
               "causes": [("disabled_character", "Ahri")]}
-    stored = [{
-        "turn_index": 0, "rule": "disabled_character", "reason": reason,
-        "fingerprint": hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest(),
-    }]
+    matching = hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest()
+    # Kept: a fingerprint for another action on that turn (since corrected), and a
+    # turn with no Draft Action. Both are logged, never deleted (2026-11-29).
+    stale = {**legacy, "action": {**ban, "character_id": "Annie"}}
+    kept = [
+        {"turn_index": 0, "rule": "disabled_character", "reason": reason,
+         "fingerprint": hashlib.sha256(json.dumps(stale, sort_keys=True).encode()).hexdigest()},
+        {"turn_index": 7, "rule": "disabled_character", "reason": reason,
+         "fingerprint": matching},
+    ]
+    stored = [
+        {"turn_index": 0, "rule": "disabled_character", "reason": reason,
+         "fingerprint": matching},
+        *kept,
+    ]
     with sqlite3.connect(data / "nimbus.sqlite3") as db:
         db.execute("UPDATE games SET acknowledgements = ? WHERE id = ?",
                    (json.dumps(stored), game["id"]))
@@ -247,9 +258,17 @@ def test_schema11_migration_keeps_disabled_ban_acknowledged(tmp_path, caplog):
     }]
     assert len(backups) == 1 and backups[0]["verified"]
     logged = [r.getMessage() for r in caplog.records if "disabled_character" in r.getMessage()]
-    assert len(logged) == 1 and game["id"] in logged[0]
+    assert len(logged) == 3 and all(game["id"] in message for message in logged)
+    assert [m.split(" Acknowledgement")[0] for m in logged] == [
+        "Migrated disabled_character", "Kept disabled_character", "Kept disabled_character"
+    ]
+    assert "does not match" in logged[1] and "no Draft Action" in logged[2]
     with sqlite3.connect(data / "nimbus.sqlite3") as db:
         assert db.execute("PRAGMA user_version").fetchone() == (12,)
+        saved = json.loads(db.execute("SELECT acknowledgements FROM games WHERE id = ?",
+                                      (game["id"],)).fetchone()[0])
+    assert saved[1:] == kept
+    assert saved[0]["rule"] == "wasted_ban" and saved[0]["migrated_from"] == "disabled_character"
     caplog.clear()
     with (
         caplog.at_level(logging.WARNING, logger="nimbus.store"),
@@ -257,3 +276,43 @@ def test_schema11_migration_keeps_disabled_ban_acknowledged(tmp_path, caplog):
     ):
         assert client.get(base).json()["games"][0]["state"]["violations"] == violations
     assert not [r for r in caplog.records if "disabled_character" in r.getMessage()]
+
+
+# Parent: BS-009/BS-010 and the developer decisions of 2026-11-28/29 through HTTP.
+# Under "reject" for duplicates, a repeated Disabled ban carries duplicate_character
+# and wasted_ban; each is acknowledged separately. Correcting the first occurrence
+# removes the duplicate and keeps the Disabled-caused wasted ban acknowledged.
+def test_repeated_disabled_ban_violations_are_independent_through_http(pool_workspace):
+    client, created, profile, _person, ids = pool_workspace
+    disabled, other = ids[0], ids[1]
+    base = f"/api/series/{created['id']}"
+    assert created["rule_snapshot"]["rule_settings"]["same_character_twice"] == "reject"
+    assert client.post(base + "/settings",
+                       json={"disabled_characters": [disabled]}).status_code == 200
+    game = start_pool_game(client, created, profile)
+    actions = f"{base}/games/{game['id']}/actions"
+    override = {"category": "official_ruling"}
+    first = client.post(actions, json={"character_id": disabled, "override": override})
+    assert first.status_code == 201, first.text
+    assert client.post(actions, json={"character_id": other}).status_code == 201
+    repeated = client.post(actions + "/1/correct", json={"character_id": disabled})
+    assert repeated.status_code == 200, repeated.text
+
+    def at_turn_one(response):
+        return {v["rule"]: v["status"]
+                for v in response.json()["games"][-1]["state"]["violations"]
+                if v["turn_index"] == 1}
+
+    assert at_turn_one(repeated) == {"duplicate_character": "open", "wasted_ban": "open"}
+    wasted = client.post(actions + "/1/acknowledge",
+                         json={"rule": "wasted_ban", "reason": override})
+    assert wasted.status_code == 200, wasted.text
+    assert at_turn_one(wasted) == {"duplicate_character": "open", "wasted_ban": "acknowledged"}
+    duplicate = client.post(actions + "/1/acknowledge",
+                            json={"rule": "duplicate_character", "reason": override})
+    assert at_turn_one(duplicate) == {
+        "duplicate_character": "acknowledged", "wasted_ban": "acknowledged"
+    }
+    corrected = client.post(actions + "/0/correct", json={"character_id": other})
+    assert corrected.status_code == 200, corrected.text
+    assert at_turn_one(corrected) == {"wasted_ban": "acknowledged"}

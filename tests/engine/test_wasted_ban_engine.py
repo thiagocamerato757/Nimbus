@@ -10,7 +10,7 @@ Fearless-locked or Disabled) is a wasted ban and follows ``banning_locked``:
 import pytest
 
 from nimbus.engine import derive_state, record_entry, validate_action
-from nimbus.models import Fearless, Game, OverrideReason, Turn
+from nimbus.models import DraftAction, Fearless, Game, OverrideReason, Turn
 
 CAUSES = ["already_banned", "opponent_picked", "fearless_locked", "disabled"]
 
@@ -165,42 +165,194 @@ def test_fearless_wasted_ban_keeps_its_stored_fingerprint(
     assert [(v.rule, v.status) for v in state.violations] == [("wasted_ban", "acknowledged")]
 
 
-# Developer decision (2026-11-28, PR #39 round two): stored Acknowledgements of
-# Disabled bans (rule disabled_character, from PR #38) become wasted-ban
-# Acknowledgements with the new fingerprint, keeping their reason and recording
-# where they came from; they stay acknowledged.
-def test_disabled_ban_acknowledgements_migrate_to_wasted_ban(
-    profile, assignments, character_ids, next_entry
+def _entered(settings, assignments, plan, game_id="g", number=1):
+    """A Game whose turns 0..max(plan) are entered by their owning Teams, unchecked.
+
+    ``plan`` maps turn indexes to Characters; other bans are skipped and other
+    picks use filler Characters that ``plan`` does not name.
+    """
+    owner = {a.position: a.team_id for a in assignments}
+    used = set(plan.values())
+    fillers = iter(
+        f"filler-{i}" for i in range(len(settings.draft_order.turns)) if f"filler-{i}" not in used
+    )
+    actions = tuple(
+        DraftAction(
+            turn_index=index,
+            team_id=owner[turn.position],
+            kind=turn.kind,
+            character_id=plan.get(index, next(fillers) if turn.kind == "pick" else None),
+        )
+        for index, turn in enumerate(settings.draft_order.turns[: max(plan) + 1])
+    )
+    return Game(id=game_id, number=number, assignments=assignments, actions=actions)
+
+
+def _catalog(profile):
+    from nimbus.models import Character
+
+    extra = tuple(
+        Character(id=f"filler-{i}", name=f"Filler {i}")
+        for i in range(len(profile.snapshot().draft_order.turns))
+    )
+    return (*profile.catalog, *extra)
+
+
+# Developer decision (2026-11-29, ADR-0009 amendment): a Violation's fingerprint
+# holds exactly the causes that produce it. Under "reject" the repetition belongs
+# to duplicate_character, so correcting the first occurrence keeps a wasted ban
+# caused by the Disabled List or a Fearless Lock acknowledged. Under "allow" the
+# repetition is a wasted-ban cause, so removing it changes that cause set and the
+# wasted ban (still Disabled) is open again.
+@pytest.mark.parametrize("twice", ["reject", "allow"])
+@pytest.mark.parametrize("other_cause", ["disabled", "fearless_locked"])
+def test_wasted_ban_fingerprint_holds_exactly_its_causes(
+    profile, assignments, character_ids, owned_turn, twice, other_cause
 ):
+    from nimbus.engine import acknowledge_violation, correct_action
+
+    character, other = character_ids[:2]
+    settings = _settings(
+        profile, "reject",
+        disabled_characters=(character,) if other_cause == "disabled" else (),
+    ).model_copy(update={"rule_settings": profile.rule_settings.model_copy(
+        update={"banning_locked": "reject", "same_character_twice": twice})})
+    catalog = _catalog(profile)
+    games: list[Game] = []
+    if other_cause == "fearless_locked":
+        games = [_entered(settings, assignments, {owned_turn(settings, "pick", "B"): character},
+                          game_id="earlier")]
+    first = owned_turn(settings, "ban", "B")
+    repeat = owned_turn(settings, "ban", "A", after=first)
+    game = _entered(settings, assignments, {first: character, repeat: character},
+                    number=len(games) + 1)
+    every = [*games, game]
+    game = acknowledge_violation(settings, catalog, every, game, repeat, "wasted_ban",
+                                 OverrideReason(category="official_ruling"))
+    corrected = correct_action(settings, catalog, game, first, other)
+    state = derive_state(settings, catalog, [*games, corrected], corrected)
+    at_repeat = {v.rule: v.status for v in state.violations if v.turn_index == repeat}
+    assert at_repeat == {"wasted_ban": "acknowledged" if twice == "reject" else "open"}
+
+
+# Under mirroring, the banning Team's own pick does not make the Character
+# unavailable to the opponent, so it is not a wasted-ban cause and correcting it
+# keeps the Disabled-caused wasted ban acknowledged.
+def test_wasted_ban_fingerprint_leaves_out_the_banning_teams_own_pick(
+    profile, assignments, character_ids, owned_turn
+):
+    from nimbus.engine import acknowledge_violation, correct_action
+
+    character, other = character_ids[:2]
+    settings = _settings(profile, "reject", disabled_characters=(character,))
+    catalog = _catalog(profile)
+    pick = owned_turn(settings, "pick", "A")
+    ban = owned_turn(settings, "ban", "A", after=pick)
+    game = _entered(settings, assignments, {pick: character, ban: character})
+    game = acknowledge_violation(settings, catalog, [game], game, ban, "wasted_ban",
+                                 OverrideReason(category="official_ruling"))
+    corrected = correct_action(settings, catalog, game, pick, other)
+    state = derive_state(settings, catalog, [corrected], corrected)
+    assert {v.rule: v.status for v in state.violations if v.turn_index == ban} == {
+        "wasted_ban": "acknowledged"
+    }
+
+
+def _legacy(action):
+    """The disabled_character fingerprint PR #38 stored for ``action``."""
     import hashlib
     import json
 
+    payload = {"rule": "disabled_character", "action": action.model_dump(),
+               "causes": [("disabled_character", action.character_id)]}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+# Developer decisions (2026-11-28 and 2026-11-29): a stored disabled_character
+# Acknowledgement on a ban is migrated only when its fingerprint still matches the
+# legacy fingerprint of the current action. It becomes a wasted_ban Acknowledgement
+# with the new fingerprint, its reason and provenance, and stays acknowledged.
+# Non-matching ones (their action was corrected since) and ones whose turn has no
+# action are kept unchanged and reported, never deleted.
+def test_disabled_ban_acknowledgements_migrate_only_when_they_still_match(
+    profile, assignments, character_ids, next_entry
+):
     from nimbus.engine import migrate_disabled_ban_acknowledgements
     from nimbus.models import Acknowledgement, Series
 
-    character = character_ids[0]
-    settings = profile.snapshot().model_copy(update={"disabled_characters": (character,)})
+    ahri, annie = character_ids[:2]
+    settings = profile.snapshot().model_copy(update={"disabled_characters": (ahri, annie)})
     empty = Game(id="g", number=1, assignments=assignments)
-    ban = next_entry(settings, empty, character)
-    legacy = {"rule": "disabled_character", "action": ban.model_dump(),
-              "causes": [("disabled_character", character)]}
+    ban = next_entry(settings, empty, ahri)
     reason = OverrideReason(category="other", note="League allowed it")
-    stored = Acknowledgement(
-        turn_index=ban.turn_index, rule="disabled_character", reason=reason,
-        fingerprint=hashlib.sha256(json.dumps(legacy, sort_keys=True).encode()).hexdigest(),
-    )
-    game = empty.model_copy(update={"actions": (ban,), "acknowledgements": (stored,)})
+
+    def stored(action, turn_index=None):
+        return Acknowledgement(
+            turn_index=action.turn_index if turn_index is None else turn_index,
+            rule="disabled_character", reason=reason, fingerprint=_legacy(action),
+        )
+
+    corrected = ban.model_copy(update={"character_id": annie})
+    games = {
+        "matching": empty.model_copy(update={"id": "matching", "actions": (ban,),
+                                            "acknowledgements": (stored(ban),)}),
+        "stale": empty.model_copy(update={"id": "stale", "number": 2, "actions": (corrected,),
+                                         "acknowledgements": (stored(ban),)}),
+        "no_action": empty.model_copy(update={"id": "no_action", "number": 3, "actions": (ban,),
+                                             "acknowledgements": (stored(ban, 5),)}),
+    }
     series = Series(id="s", profile_id=profile.id, teams=(), our_team=None,
-                    rule_snapshot=settings, games=(game,))
-    before = derive_state(settings, profile.catalog, [game], game)
-    assert [(v.rule, v.status) for v in before.violations] == [("wasted_ban", "open")]
-    migrated = migrate_disabled_ban_acknowledgements(series)
-    (acknowledgement,) = migrated.games[0].acknowledgements
-    assert (acknowledgement.rule, acknowledgement.reason, acknowledgement.migrated_from) == (
+                    rule_snapshot=settings, games=tuple(games.values()))
+    migrated, report = migrate_disabled_ban_acknowledgements(series)
+    assert [(r.game_id, r.turn_index, r.outcome) for r in report] == [
+        ("matching", ban.turn_index, "migrated"),
+        ("stale", ban.turn_index, "kept_not_matching"),
+        ("no_action", 5, "kept_no_action"),
+    ]
+    by_id = {g.id: g for g in migrated.games}
+    (moved,) = by_id["matching"].acknowledgements
+    assert (moved.rule, moved.reason, moved.migrated_from) == (
         "wasted_ban", reason, "disabled_character"
     )
-    after = derive_state(settings, profile.catalog, migrated.games, migrated.games[0])
+    assert by_id["stale"].acknowledgements == games["stale"].acknowledgements
+    assert by_id["no_action"].acknowledgements == games["no_action"].acknowledgements
+    after = derive_state(settings, profile.catalog, migrated.games, by_id["matching"])
     assert [(v.rule, v.status, v.reason, v.migrated_from) for v in after.violations] == [
         ("wasted_ban", "acknowledged", reason, "disabled_character")
     ]
-    assert migrate_disabled_ban_acknowledgements(migrated) == migrated
+    stale = derive_state(settings, profile.catalog, migrated.games, by_id["stale"])
+    assert [(v.rule, v.status) for v in stale.violations] == [("wasted_ban", "open")]
+    again, second_report = migrate_disabled_ban_acknowledgements(migrated)
+    assert again == migrated
+    assert [r.outcome for r in second_report] == ["kept_not_matching", "kept_no_action"]
+
+
+# Provenance is a chain (2026-11-29): a Replay carries migrated_from alongside
+# carried_from when it copies a migrated Acknowledgement.
+def test_replay_carries_migrated_from_with_carried_from(
+    profile, assignments, character_ids, next_entry
+):
+    from nimbus.engine import create_replay, migrate_disabled_ban_acknowledgements
+    from nimbus.models import Acknowledgement, Series
+
+    ahri = character_ids[0]
+    settings = profile.snapshot().model_copy(update={"disabled_characters": (ahri,)})
+    empty = Game(id="source", number=1, assignments=assignments, voided=True)
+    ban = next_entry(settings, empty, ahri)
+    reason = OverrideReason(category="official_ruling")
+    source = empty.model_copy(update={"actions": (ban,), "acknowledgements": (
+        Acknowledgement(turn_index=ban.turn_index, rule="disabled_character", reason=reason,
+                        fingerprint=_legacy(ban)),
+    )})
+    series = Series(id="s", profile_id=profile.id, teams=(), our_team=None,
+                    rule_snapshot=settings, games=(source,))
+    (source,) = migrate_disabled_ban_acknowledgements(series)[0].games
+    replay = create_replay(settings, profile.catalog, (source,), source, "replay", "copy_draft")
+    (copied,) = replay.acknowledgements
+    assert copied.migrated_from == "disabled_character"
+    assert [c.game_id for c in copied.carried_from] == ["source"]
+    state = derive_state(settings, profile.catalog, (source, replay), replay)
+    assert [(v.rule, v.status, v.migrated_from, [c.game_id for c in v.carried_from])
+            for v in state.violations] == [
+        ("wasted_ban", "acknowledged", "disabled_character", ["source"])
+    ]

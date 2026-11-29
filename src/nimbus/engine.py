@@ -10,6 +10,7 @@ from typing import Literal, NamedTuple
 
 from nimbus.models import (
     Acknowledgement,
+    AcknowledgementMigration,
     Assignment,
     CarriedAcknowledgement,
     Character,
@@ -433,11 +434,20 @@ def _fingerprint(
             )
         ]
     if rule == "wasted_ban":
-        # Added only when present, so a Fearless-only wasted ban keeps the
+        # A fingerprint holds exactly the causes that produce its Violation
+        # (ADR-0009, amended 2026-11-29). In-Game causes count only under
+        # mirroring: without it a repetition is duplicate_character's cause, and
+        # with it only bans and the opponent's picks deny the opponent. Each cause
+        # is added only when present, so a Fearless-only wasted ban keeps the
         # fingerprint stored before this rule widened (2026-11-28).
-        causes += [
-            (game.id, a.model_dump()) for a in game.actions if a.character_id == action.character_id
-        ]
+        opponent: TeamId = "B" if action.team_id == "A" else "A"
+        if settings.rule_settings.same_character_twice == "allow":
+            causes += [
+                (game.id, a.model_dump())
+                for a in game.actions
+                if a.character_id == action.character_id
+                and (a.kind == "ban" or a.team_id == opponent)
+            ]
         if action.character_id in settings.disabled_characters:
             causes.append(("disabled_character", action.character_id))
     payload = {"rule": rule, "action": action.model_dump(), "causes": causes}
@@ -695,6 +705,8 @@ def create_replay(
                         rule=rule,
                         fingerprint=fingerprint,
                         reason=original.reason,
+                        # Provenance is a chain: a migrated origin travels too.
+                        migrated_from=original.migrated_from,
                         carried_from=original.carried_from
                         + (
                             CarriedAcknowledgement(
@@ -792,29 +804,37 @@ def settings_impact(
     )
 
 
-def migrate_disabled_ban_acknowledgements(series: Series) -> Series:
-    """Schema 12: Disabled-ban Acknowledgements become wasted-ban ones.
+def migrate_disabled_ban_acknowledgements(
+    series: Series,
+) -> tuple[Series, tuple[AcknowledgementMigration, ...]]:
+    """Turn Disabled-ban Acknowledgements into wasted-ban ones (store schema 12).
 
     PR #38 stored a ban of a Disabled Character as ``disabled_character``; it is
-    now a wasted ban (ADR-0016, amended 2026-11-28). Each such Acknowledgement
-    keeps its reason, takes the wasted-ban fingerprint of the same action and
-    cause (that Character being Disabled), and records ``migrated_from``.
+    now a wasted ban (ADR-0016, amended 2026-11-28). An Acknowledgement is
+    migrated only while its fingerprint still matches that legacy fingerprint
+    for the current action on its turn: it keeps its reason, takes the
+    wasted-ban fingerprint of the same action and cause (that Character being
+    Disabled), and records ``migrated_from``. One that no longer matches, or
+    whose turn has no Draft Action, is kept unchanged. Every case is reported.
     """
     games = []
+    report = []
     for game in series.games:
         acknowledgements = []
         for acknowledgement in game.acknowledgements:
+            if acknowledgement.rule != "disabled_character":
+                acknowledgements.append(acknowledgement)
+                continue
             index = next(
                 (i for i, a in enumerate(game.actions) if a.turn_index == acknowledgement.turn_index),
                 None,
             )
             action = game.actions[index] if index is not None else None
-            if (
-                acknowledgement.rule == "disabled_character"
-                and action is not None
-                and action.kind == "ban"
-                and action.character_id is not None
-            ):
+            if action is not None and (action.kind != "ban" or action.character_id is None):
+                acknowledgements.append(acknowledgement)  # A Disabled pick keeps its rule.
+                continue
+            outcome: Literal["migrated", "kept_not_matching", "kept_no_action"] = "kept_no_action"
+            if action is not None and index is not None:
                 disabled = dict.fromkeys(
                     (*series.rule_snapshot.disabled_characters, action.character_id)
                 )
@@ -822,15 +842,27 @@ def migrate_disabled_ban_acknowledgements(series: Series) -> Series:
                     update={"disabled_characters": tuple(disabled)}
                 )
                 prefix = game.model_copy(update={"actions": game.actions[:index]})
-                acknowledgement = acknowledgement.model_copy(
-                    update={
-                        "rule": "wasted_ban",
-                        "fingerprint": _fingerprint(
-                            settings, "wasted_ban", series.games, prefix, action
-                        ),
-                        "migrated_from": "disabled_character",
-                    }
+                legacy = _fingerprint(settings, "disabled_character", series.games, prefix, action)
+                outcome = "kept_not_matching"
+                if acknowledgement.fingerprint == legacy:
+                    outcome = "migrated"
+                    acknowledgement = acknowledgement.model_copy(
+                        update={
+                            "rule": "wasted_ban",
+                            "fingerprint": _fingerprint(
+                                settings, "wasted_ban", series.games, prefix, action
+                            ),
+                            "migrated_from": "disabled_character",
+                        }
+                    )
+            report.append(
+                AcknowledgementMigration(
+                    game_id=game.id,
+                    game_number=game.number,
+                    turn_index=acknowledgement.turn_index,
+                    outcome=outcome,
                 )
+            )
             acknowledgements.append(acknowledgement)
         games.append(game.model_copy(update={"acknowledgements": tuple(acknowledgements)}))
-    return series.model_copy(update={"games": tuple(games)})
+    return series.model_copy(update={"games": tuple(games)}), tuple(report)

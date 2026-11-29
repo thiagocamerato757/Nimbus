@@ -173,25 +173,32 @@ class Store:
             stored = self.list_series()
         finally:
             self.active.reset(token)
-        for series in stored:
-            migrated = migrate_disabled_ban_acknowledgements(series)
-            for before, after in zip(series.games, migrated.games, strict=True):
-                if after.acknowledgements == before.acknowledgements:
-                    continue
-                for old, new in zip(before.acknowledgements, after.acknowledgements, strict=True):
-                    if old != new:
-                        logging.getLogger(__name__).warning(
-                            "Migrating disabled_character Acknowledgement to wasted_ban: "
-                            "Series %s, Game %s (%s), turn %s",
-                            series.id,
-                            after.number,
-                            after.id,
-                            new.turn_index + 1,
-                        )
-                connection.execute(
-                    "UPDATE games SET acknowledgements = ? WHERE id = ?",
-                    (json.dumps([a.model_dump() for a in after.acknowledgements]), after.id),
-                )
+        messages = {
+            "migrated": "Migrated disabled_character Acknowledgement to wasted_ban",
+            "kept_not_matching": "Kept disabled_character Acknowledgement that does not match "
+            "its current Draft Action",
+            "kept_no_action": "Kept disabled_character Acknowledgement on a turn with "
+            "no Draft Action",
+        }
+        token = self.active.set(connection)
+        try:
+            for series in stored:
+                migrated, report = migrate_disabled_ban_acknowledgements(series)
+                for entry in report:
+                    logging.getLogger(__name__).warning(
+                        "%s: Series %s, Game %s (%s), turn %s",
+                        messages[entry.outcome],
+                        series.id,
+                        entry.game_number,
+                        entry.game_id,
+                        entry.turn_index + 1,
+                    )
+                changed = {e.game_id for e in report if e.outcome == "migrated"}
+                for game in migrated.games:
+                    if game.id in changed:
+                        self.save_acknowledgements(game)
+        finally:
+            self.active.reset(token)
         connection.execute("PRAGMA user_version = 12")
 
     @staticmethod

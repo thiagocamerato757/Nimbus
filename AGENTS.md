@@ -1,5 +1,9 @@
 # Agents
 
+## Language
+
+Talk to the developer in Brazilian Portuguese. Write everything in the repository in English: code, comments, tests, docs, `AI_SHOWCASE.md`, commit messages, and issue and PR text.
+
 ## Agent skills
 
 ### Issue tracker
