@@ -875,3 +875,54 @@ Then review only this round (`babdab9...0b3dea4`) under the same stopping rule.
     - Provenance fields are copied one by one from Acknowledgement to Violation (Data Clump).
     - The legacy fingerprint is built by hand in two tests, and imports inside test functions are inconsistent.
 - **Fixes after review:** none yet; awaiting the developer.
+
+## PR #39 round four and its pre-merge review — 2026-11-29
+
+Task: apply the developer's decisions on round three (commit `70cf8c5`):
+
+- the schema-12 migration migrates only matching Acknowledgements, keeps and logs non-matching ones and ones on turns with no action;
+- a Violation's fingerprint holds exactly its causes (new ADR 0009 amendment), plus the reported correction case as a test;
+- a Replay carries `migrated_from` with `carried_from`;
+- an API test for independent Violations;
+- glossary fixes (Wasted Ban in Title Case, causes for the rest of the Series kept apart from causes in this Game);
+- an `AGENTS.md` Language rule.
+
+Then review only this round (`810e1ad...70cf8c5`) under the same stopping rule.
+
+- **Roles:** the primary Claude Code agent did the work; two read-only subagents reviewed the round.
+- **Time:**
+  - Work ran from 01:55:24Z to the push at 02:06:00Z (about 11 min). This includes one full Python run (3.4 min) and one full Playwright run (3.0 min).
+  - The reviewers ran in parallel from 02:06:00Z: Standards took 148.8s, Spec 491.6s.
+- **Usage:**
+  - Standards reviewer: 75,501 tokens, 16 tool calls.
+  - Spec reviewer: 91,503 tokens, 28 tool calls.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Test first:**
+  - The exact-cause fingerprint tests under `reject` failed for both causes (Disabled and Fearless) on both profiles, as did the test for the banning Team's own pick under mirroring.
+  - The matching-only migration test and the Replay provenance test failed, as did the API migration test (two log lines instead of three; the stale Acknowledgement was migrated) and the API independent-Violations test (the wasted ban reopened).
+  - The `allow` variants of the fingerprint test passed straight away. That is expected: they guard that the in-Game causes stay in the fingerprint.
+- **Changed tests:** only tests added earlier in this unmerged PR changed. The round-three migration engine test was replaced (it drops the "open before migration" check), and the API migration test was extended. No test that exists on `dev` was edited.
+- **Self-audit before the review:** under `allow`, `duplicate_character`'s fingerprint includes the opponent's mirrored picks, which are not causes. This was disclosed to the developer and left unchanged, because fixing it changes stored fingerprints.
+- **Validation:**
+  - Python: 449 tests passed.
+  - Playwright: 31 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy, Ruff and `git diff --check` are clean.
+- **Claude review of round four: completed before merge, changes requested. The stopping rule applies, so the PR is not merged and the branch is kept.**
+  - **Spec:**
+    - (1) **Reproduced.** A `disabled_character` ban Acknowledgement whose ban was later corrected to a skip is kept without a report entry or a log line.
+    - (2) **Reproduced.** Under Fearless Off (`lock_reach: none`), the earlier-Game part of the `wasted_ban` fingerprint still holds the opponent's earlier picks. Correcting one reopens an acknowledged Disabled ban, so the exact-cause rule is broken. There is no stored-data impact, since that rule never fired without a lock before this PR.
+    - (3) Under `allow`, a Fearless-only `wasted_ban` Acknowledgement stored before #39 reopens, with no log, when the same Game also has an earlier ban or an opponent pick of that Character. It needs a decision: accept, document or migrate.
+    - (4) The disclosed `duplicate_character` deviation under `allow` was confirmed. The ADR 0009 amendment states the rule as universal and names no exception.
+    - (5) `mvp.md:1037` still lists the in-Game causes without the mirroring condition.
+    - (6) The BS-011 Replay provenance chain is tested only at the engine seam.
+  - **Standards:**
+    - Documented conflicts: (1) the code breaks "every case is logged" (ADR 0016) for the skip case; (2) the ADR 0016 bullet list and `mvp.md:1037` contradict the glossary's mirroring condition; (3) the new `AGENTS.md` Language rule ("everything in the repository in English") conflicts with ADR 0024's pt-BR product content, so it needs an exception.
+    - Smells:
+      - the migration has two `self.active` token blocks;
+      - the wasted-ban check and its fingerprint repeat the same in-Game predicate, which could drift apart;
+      - the migration outcome literal is written twice, so it wants an alias;
+      - the test helper `_entered` nearly copies `drafted` and adds a fourth `owner` map, and `_settings` hard-codes mirroring;
+      - the names `_entered`, `_legacy` and `every`, more inline imports, and one test comment that is wrong for the Fearless case.
+- **Fixes after review:** none yet; awaiting the developer.
