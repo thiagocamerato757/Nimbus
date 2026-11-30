@@ -986,3 +986,52 @@ The stopping rule for this round: if no Spec finding is reproduced, merge.
       - a bold "Duplicate" in ADR 0009 reads like a glossary term;
       - `validate_action` ignores `catalog`.
 - **Fixes after review:** none yet; awaiting the developer.
+
+## PR #39 round six and its pre-merge review — 2026-11-29 to 2026-11-30
+
+Task: apply the developer's decision on round five (commit `4103273`):
+
+- after a rules update, summarize every Acknowledgement that no longer applies, naming its cause when known (correction, or rules update);
+- dismissal memory keeps each item's Violation fingerprint, so an item returns only when that fingerprint changes;
+- the "A vs B" label goes through the `vs` translation key, and Replay rows are labelled;
+- `README.md` and a stale test comment fixed;
+- a test that the list survives a restart, and the BS-011 API test on both profiles;
+- judgement calls moved to #35 (items 27 to 33).
+
+The stopping rule: if no Spec finding is reproduced, merge.
+
+- **Roles:** the primary Claude Code agent did the work; two read-only subagents reviewed the round.
+- **Time:**
+  - Work began at 2026-11-29T02:49:54Z. The session was then interrupted, and the developer resumed it with "continue" on 2026-11-30; the exact resume time was not recorded.
+  - The push was at 2026-11-30T13:38:46Z. The full Python run took 53.6s and the full Playwright run 1.2 min.
+  - The reviewers ran in parallel from 13:38:46Z: Standards took 49.8s, Spec 200.2s.
+  - Effort time for this round is not measurable, because of the unrecorded pause.
+- **Usage:**
+  - Standards reviewer: 57,925 tokens, 7 tool calls.
+  - Spec reviewer: 89,723 tokens, 16 tool calls.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Test first:**
+  - The new engine test (causes and `rules_version`) failed on a missing import.
+  - The new journey `lapsed.spec.ts` failed against the round-five frontend and passed with the change.
+  - The API tests were written before the store and API changes and passed once those were done; their red run was not recorded separately.
+- **Changed tests:** `test_reopened_api.py` was replaced by `test_lapsed_api.py`, and `reopened.spec.ts` by `lapsed.spec.ts`; both were added earlier in this PR. The reviewer noted one weaker check: no log line on the restart after dismissal. The BS-011 API test is now parametrized over both profiles, and the schema assertions moved to 14.
+- **Validation:**
+  - Python: 461 tests passed.
+  - Playwright: 32 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy, Ruff and `git diff --check` are clean.
+- **Claude review of round six: completed before merge. Two Spec findings were reproduced, so the stopping rule applies: the PR is not merged and the branch is kept.**
+  - **(1) REPRODUCED** by the reviewer over HTTP and re-run by the primary agent. A lapse caused by a Series settings amendment is labelled "rules update". The label comes only from `rules_version < RULES_VERSION`, and every Acknowledgement already stored defaults to version 1.
+  - **(2) REPRODUCED.** Dismissal memory is keyed by Game, turn and rule, not by Acknowledgement. A newer Acknowledgement on the same turn and rule that stops applying, while its Violation's fingerprint equals the dismissed one, is never listed.
+  - **The reviewer confirmed:** the undo of corrections and clears; that the list holds only Open Violations with an Acknowledgement on the same turn and rule; listing and logging once; persistence across restarts; `None` stored when the Violation is gone at dismissal; the `vs` label; the Replay label; and the README and ADR wording.
+  - **Standards:** no documented-standard violation. Judgement calls:
+    - the cause-to-text mapping is duplicated between the API log and the UI;
+    - the cause literal has no named alias;
+    - the `(game_id, turn_index, rule)` key is rebuilt in several places;
+    - `dismiss_lapsed` reconciles fingerprints inside `create_app`;
+    - `violation_fingerprint` is a Middle Man;
+    - the helper name `bump` actually rewinds the rules version;
+    - "lapsed" in code versus "no longer apply" in the docs, with neither in the glossary;
+    - schema 13 creates a table that schema 14 drops.
+- **Fixes after review:** none yet; awaiting the developer.
