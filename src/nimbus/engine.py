@@ -6,11 +6,12 @@ No database, profile loader or Title identifiers belong at this seam.
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from nimbus.models import (
     Acknowledgement,
     AcknowledgementMigration,
+    ActionEdit,
     Assignment,
     CarriedAcknowledgement,
     Character,
@@ -18,13 +19,13 @@ from nimbus.models import (
     DraftState,
     Game,
     ImpactViolation,
+    LapsedAcknowledgement,
     MigrationOutcome,
     NextTurn,
     Notice,
     OverrideReason,
     PlayerPool,
     RemainingChange,
-    ReopenedAcknowledgement,
     RuleSnapshot,
     Series,
     SeriesPool,
@@ -34,6 +35,13 @@ from nimbus.models import (
     Turn,
     Violation,
 )
+
+RULES_VERSION = 2
+"""Bump whenever a Game Rule's causes, and so its fingerprints, change.
+
+Version 2 (2026-11-29): exact causes per rule (ADR-0009, amended 2026-11-29).
+Every new Acknowledgement records the version its fingerprint was computed with.
+"""
 
 
 def game_assignments(
@@ -545,6 +553,7 @@ def record_entry(
                     rule=rule,
                     fingerprint=_fingerprint(rule, action, causes),
                     reason=reason,
+                    rules_version=RULES_VERSION,
                 ),
             )
     return game.model_copy(
@@ -644,6 +653,7 @@ def acknowledge_violation(
             rule=rule,
             fingerprint=_fingerprint(rule, action, violated[rule]),
             reason=reason,
+            rules_version=RULES_VERSION,
         )
         return game.model_copy(
             update={
@@ -748,6 +758,7 @@ def create_replay(
                         rule=rule,
                         fingerprint=fingerprint,
                         reason=original.reason,
+                        rules_version=RULES_VERSION,
                         # Provenance is a chain: a migrated origin travels too.
                         migrated_from=original.migrated_from,
                         carried_from=original.carried_from
@@ -903,6 +914,7 @@ def migrate_disabled_ban_acknowledgements(
                                 _causes(settings, "wasted_ban", series.games, prefix, action),
                             ),
                             "migrated_from": "disabled_character",
+                            "rules_version": RULES_VERSION,
                         }
                     )
             report.append(
@@ -918,23 +930,65 @@ def migrate_disabled_ban_acknowledgements(
     return series.model_copy(update={"games": tuple(games)}), tuple(report)
 
 
-RULES_VERSION = 2
-"""Bump whenever a Game Rule's causes, and so its fingerprints, change.
+def _current_fingerprint(
+    series: Series, games: Sequence[Game], game_id: str, turn_index: int, rule: str
+) -> str | None:
+    """The fingerprint of ``rule``'s Violation at that turn in ``games``, if it exists."""
+    game = next((g for g in games if g.id == game_id), None)
+    if game is None:
+        return None
+    index = next((i for i, a in enumerate(game.actions) if a.turn_index == turn_index), None)
+    if index is None:
+        return None
+    action = game.actions[index]
+    prefix = game.model_copy(update={"actions": game.actions[:index]})
+    causes = _causes(series.rule_snapshot, rule, games, prefix, action)
+    return _fingerprint(rule, action, causes) if causes else None
 
-Version 2 (2026-11-29): exact causes per rule (ADR-0009, amended 2026-11-29).
-"""
+
+def _undo(games: Sequence[Game], game_id: str, edit: ActionEdit) -> tuple[Game, ...]:
+    """``games`` as they were before one recorded correction or clear."""
+    undone = []
+    for game in games:
+        if game.id == game_id:
+            kept = tuple(a for a in game.actions if a.turn_index != edit.before.turn_index)
+            actions = tuple(sorted((*kept, edit.before), key=lambda a: a.turn_index))
+            game = game.model_copy(update={"actions": actions})
+        undone.append(game)
+    return tuple(undone)
 
 
-def reopened_acknowledgements(
+def _explained_by_correction(
+    series: Series, game_id: str, acknowledgement: Acknowledgement
+) -> bool:
+    """Whether undoing the Series' recorded corrections, latest first, makes the
+    Acknowledgement's fingerprint match its Violation again."""
+    edits = sorted(
+        ((edit.recorded_at, game.id, edit) for game in series.games for edit in game.edit_history),
+        key=lambda entry: entry[0],
+        reverse=True,
+    )
+    games: tuple[Game, ...] = series.games
+    for _, edited_game, edit in edits:
+        games = _undo(games, edited_game, edit)
+        fingerprint = _current_fingerprint(
+            series, games, game_id, acknowledgement.turn_index, acknowledgement.rule
+        )
+        if fingerprint == acknowledgement.fingerprint:
+            return True
+    return False
+
+
+def lapsed_acknowledgements(
     series: Series, catalog: Sequence[Character]
-) -> tuple[ReopenedAcknowledgement, ...]:
-    """Stored Acknowledgements whose Violation is open again after a rule change.
+) -> tuple[LapsedAcknowledgement, ...]:
+    """Stored Acknowledgements that no longer apply, whatever the cause.
 
-    Each one has the same turn and rule as an Open Violation, but its stored
-    fingerprint no longer matches that Violation's causes. Nothing is rewritten:
-    the Violation simply reopens (ADR-0009, amended 2026-11-29).
+    Each has the same turn and rule as an Open Violation whose causes it no longer
+    matches. Nothing is rewritten (ADR-0009, amended 2026-11-29). The cause is
+    named when known: a recorded correction explains it, or it was stored under an
+    earlier ``RULES_VERSION``.
     """
-    label = " vs ".join(team.name for team in series.teams)
     found = []
     for game in series.games:
         state = derive_state(series.rule_snapshot, catalog, series.games, game)
@@ -949,16 +1003,34 @@ def reopened_acknowledgements(
                 ),
                 None,
             )
-            if stored is not None:
-                found.append(
-                    ReopenedAcknowledgement(
-                        series_id=series.id,
-                        series_label=label,
-                        game_id=game.id,
-                        game_number=game.number,
-                        turn_index=violation.turn_index,
-                        rule=violation.rule,
-                        reason=stored.reason,
-                    )
+            fingerprint = _current_fingerprint(
+                series, series.games, game.id, violation.turn_index, violation.rule
+            )
+            if stored is None or fingerprint is None:
+                continue
+            cause: Literal["rules_update", "correction"] | None = None
+            if _explained_by_correction(series, game.id, stored):
+                cause = "correction"
+            elif stored.rules_version < RULES_VERSION:
+                cause = "rules_update"
+            found.append(
+                LapsedAcknowledgement(
+                    series_id=series.id,
+                    game_id=game.id,
+                    game_number=game.number,
+                    replay=game.replay_of is not None,
+                    turn_index=violation.turn_index,
+                    rule=violation.rule,
+                    reason=stored.reason,
+                    cause=cause,
+                    violation_fingerprint=fingerprint,
                 )
+            )
     return tuple(found)
+
+
+def violation_fingerprint(
+    series: Series, game_id: str, turn_index: int, rule: str
+) -> str | None:
+    """The current fingerprint of a Violation, or None when it no longer exists."""
+    return _current_fingerprint(series, series.games, game_id, turn_index, rule)

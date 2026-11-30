@@ -313,8 +313,9 @@ list is edited only in its rule settings, through the impact preview; changing
 the Workspace list leaves existing Series unchanged. Disabled Characters are
 excluded from Remaining Pool and Available Now. Picking one requires an Override
 with the existing reason workflow; banning one is a wasted ban. Any ban of a
-Character the opponent cannot use in this Game (already banned, already picked,
-Fearless-locked or Disabled) follows the profile's setting for banning a
-Fearless-locked Character (reject, warn or allow). Retired Characters
+Character the opponent cannot use in this Game follows the profile's setting for
+banning a Fearless-locked Character (reject, warn or allow): one Fearless-locked
+for the opponent or Disabled, and, only when the Series allows mirroring, one
+already banned or already picked by the opponent in this Game. Retired Characters
 remain in the Catalog and historical records, are excluded from new draft entries
 and from Remaining Pool, and can still be recorded by a deliberate correction.

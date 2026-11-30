@@ -410,55 +410,81 @@ def test_mirrored_opponent_pick_is_no_cause_of_a_duplicate(
     ]
 
 
-# Developer decision (2026-11-29, ADR-0009 amendment): when a rule change makes a
-# stored Acknowledgement stop matching, its Violation reopens; it is reported so
-# it can be logged and listed once in the UI. Matching and moot ones are not.
-def test_reopened_acknowledgements_are_reported(
+# Developer decisions (2026-11-29, ADR-0009 amendment): after a rules update the
+# summary lists every stored Acknowledgement that no longer applies (its Violation
+# is Open with the same turn and rule), whatever the cause, and names the cause
+# when it is known: "correction" when undoing recorded corrections makes it match
+# again, "rules_update" when it was stored under an earlier RULES_VERSION.
+def test_lapsed_acknowledgements_name_their_cause(
     profile, assignments, character_ids, owned_turn
 ):
     import hashlib
     import json
 
-    from nimbus.engine import acknowledge_violation, reopened_acknowledgements
-    from nimbus.models import Acknowledgement, ReopenedAcknowledgement, Series, Team
+    from nimbus.engine import (
+        RULES_VERSION,
+        acknowledge_violation,
+        correct_action,
+        lapsed_acknowledgements,
+    )
+    from nimbus.models import Acknowledgement, ActionEdit, Series, Team
 
-    character = character_ids[0]
-    settings = profile.snapshot().model_copy(update={"rule_settings": profile.rule_settings.model_copy(
+    character, other = character_ids[:2]
+    mirroring = profile.snapshot().model_copy(update={"rule_settings": profile.rule_settings.model_copy(
         update={"same_character_twice": "allow"})})
     catalog = _catalog(profile)
-    first = owned_turn(settings, "pick", "A")
-    mirror = owned_turn(settings, "pick", "B", after=first)
-    repeat = owned_turn(settings, "pick", "A", after=mirror)
-    plan = {first: character, mirror: character, repeat: character}
-    current = acknowledge_violation(
-        settings, catalog, [_entered(settings, assignments, plan)],
-        _entered(settings, assignments, plan), repeat, "duplicate_character",
-        OverrideReason(category="official_ruling"),
-    )
-    # The fingerprint the earlier rule stored, which also hashed the mirrored pick.
-    action = current.actions[repeat]
-    earlier_rule = {"rule": "duplicate_character", "action": action.model_dump(),
-                    "causes": [(current.id, a.model_dump()) for a in current.actions[:repeat]
-                               if a.character_id == character]}
-    reason = OverrideReason(category="other", note="Referee")
-    stale = Acknowledgement(
-        turn_index=repeat, rule="duplicate_character", reason=reason,
-        fingerprint=hashlib.sha256(json.dumps(earlier_rule, sort_keys=True).encode()).hexdigest(),
-    )
-    moot = Acknowledgement(turn_index=first, rule="fearless_lock", reason=reason, fingerprint="x")
     teams = (Team(id="A", name="North"), Team(id="B", name="South"))
+    first = owned_turn(mirroring, "pick", "A")
+    mirror = owned_turn(mirroring, "pick", "B", after=first)
+    repeat = owned_turn(mirroring, "pick", "A", after=mirror)
+    plan = {first: character, mirror: character, repeat: character}
+    current = _entered(mirroring, assignments, plan)
+    current = acknowledge_violation(mirroring, catalog, [current], current, repeat,
+                                    "duplicate_character", OverrideReason(category="official_ruling"))
+    assert [a.rules_version for a in current.acknowledgements] == [RULES_VERSION]
 
-    def series(acknowledgements):
-        game = current.model_copy(update={"acknowledgements": acknowledgements})
+    def series(settings, game):
         return Series(id="s", profile_id=profile.id, teams=teams, our_team=None,
                       rule_snapshot=settings, games=(game,))
 
-    assert reopened_acknowledgements(series(current.acknowledgements), catalog) == ()
-    assert reopened_acknowledgements(series((stale, moot)), catalog) == (
-        ReopenedAcknowledgement(series_id="s", series_label="North vs South",
-                                game_id=current.id, game_number=1, turn_index=repeat,
-                                rule="duplicate_character", reason=reason),
+    assert lapsed_acknowledgements(series(mirroring, current), catalog) == ()
+
+    # Stored under rules version 1, whose duplicate fingerprint also hashed the mirrored pick.
+    action = current.actions[repeat]
+    payload = {"rule": "duplicate_character", "action": action.model_dump(),
+               "causes": [(current.id, a.model_dump()) for a in current.actions[:repeat]
+                          if a.character_id == character]}
+    reason = OverrideReason(category="other", note="Referee")
+    older = Acknowledgement(
+        turn_index=repeat, rule="duplicate_character", reason=reason,
+        fingerprint=hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest(),
     )
+    moot = Acknowledgement(turn_index=first, rule="fearless_lock", reason=reason, fingerprint="x")
+    replay = current.model_copy(update={"replay_of": "voided", "acknowledgements": (older, moot)})
+    (lapsed,) = lapsed_acknowledgements(series(mirroring, replay), catalog)
+    assert (lapsed.series_id, lapsed.game_id, lapsed.game_number, lapsed.replay,
+            lapsed.turn_index, lapsed.rule, lapsed.reason, lapsed.cause) == (
+        "s", current.id, 1, True, repeat, "duplicate_character", reason, "rules_update"
+    )
+    assert lapsed.violation_fingerprint != older.fingerprint
+
+    # The analyst's correction, not a rules update: an acknowledged Disabled pick
+    # corrected to another Disabled Character (the reproduced round-five case).
+    disabled = profile.snapshot().model_copy(update={"disabled_characters": (character, other)})
+    picked = _entered(disabled, assignments, {first: character})
+    picked = acknowledge_violation(disabled, catalog, [picked], picked, first,
+                                   "disabled_character", reason)
+    corrected = correct_action(disabled, catalog, picked, first, other)
+    corrected = corrected.model_copy(update={"edit_history": (ActionEdit(
+        recorded_at="2026-11-29T00:00:00+00:00", before=picked.actions[first],
+        after=corrected.actions[first]),)})
+    (lapsed,) = lapsed_acknowledgements(series(disabled, corrected), catalog)
+    assert (lapsed.rule, lapsed.cause, lapsed.replay) == ("disabled_character", "correction", False)
+
+    # Neither: stored under the current rules with no correction to undo.
+    unexplained = corrected.model_copy(update={"edit_history": ()})
+    (lapsed,) = lapsed_acknowledgements(series(disabled, unexplained), catalog)
+    assert lapsed.cause is None
 
 
 # Developer decision (2026-11-29): a disabled_character ban Acknowledgement whose

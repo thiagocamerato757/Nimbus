@@ -1,11 +1,16 @@
 """BS-015: Workspace and Series Disabled Lists through HTTP."""
 
+from pathlib import Path
+
+import pytest
 from test_player_pools_api import (
     save_pool,
     set_lineup,
     start_pool_game,
 )
 from test_rosters import series
+
+from nimbus.profiles import DEFAULT_PROFILE_DIR
 
 pytest_plugins = ["test_player_pools_api"]
 
@@ -264,7 +269,7 @@ def test_schema11_migration_keeps_disabled_ban_acknowledged(tmp_path, caplog):
     ]
     assert "does not match" in logged[1] and "no Draft Action" in logged[2]
     with sqlite3.connect(data / "nimbus.sqlite3") as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (13,)
+        assert db.execute("PRAGMA user_version").fetchone() == (14,)
         saved = json.loads(db.execute("SELECT acknowledgements FROM games WHERE id = ?",
                                       (game["id"],)).fetchone()[0])
     assert saved[1:] == kept
@@ -322,7 +327,11 @@ def test_repeated_disabled_ban_violations_are_independent_through_http(pool_work
 # developer decision (2026-11-29, provenance is a chain): a Replay of a Voided Game
 # whose Disabled-ban Acknowledgement was migrated carries migrated_from alongside
 # carried_from, through HTTP.
-def test_bs011_replay_carries_migrated_provenance_through_http(tmp_path):
+@pytest.mark.parametrize("profile_dir,profile_id", [
+    (DEFAULT_PROFILE_DIR, "league-of-legends"),
+    (Path(__file__).parent / "fixtures" / "profiles", "synthetic-deadlock"),
+])
+def test_bs011_replay_carries_migrated_provenance_through_http(tmp_path, profile_dir, profile_id):
     import hashlib
     import json
     import sqlite3
@@ -333,18 +342,21 @@ def test_bs011_replay_carries_migrated_provenance_through_http(tmp_path):
 
     data = tmp_path / "data"
     reason = {"category": "official_ruling", "note": None}
-    with CurrentClient(create_app(data_dir=data)) as client:
-        created = series(client, disabled_characters=["Ahri"])
+    with CurrentClient(create_app(data_dir=data, profile_dir=profile_dir)) as client:
+        profile = next(p for p in client.get("/api/profiles").json() if p["id"] == profile_id)
+        disabled = next(c["id"] for c in profile["catalog"] if not c["retired"])
+        created = series(client, profile_id=profile_id, disabled_characters=[disabled])
         base = f"/api/series/{created['id']}"
-        game = client.post(base + "/games",
-                           json={"team_a_side": "blue", "first_pick_team": "A"}).json()["games"][0]
+        game = client.post(base + "/games", json={
+            "team_a_side": profile["sides"][0], "first_pick_team": "A",
+        }).json()["games"][0]
         saved = client.post(f"{base}/games/{game['id']}/actions",
-                            json={"character_id": "Ahri", "override": reason})
+                            json={"character_id": disabled, "override": reason})
         assert saved.status_code == 201, saved.text
         ban = saved.json()["games"][0]["actions"][0]
         assert client.post(f"{base}/games/{game['id']}/void", json={}).status_code == 200
     legacy = {"rule": "disabled_character", "action": ban,
-              "causes": [("disabled_character", "Ahri")]}
+              "causes": [("disabled_character", disabled)]}
     stored = [{"turn_index": 0, "rule": "disabled_character", "reason": reason,
                "fingerprint": hashlib.sha256(
                    json.dumps(legacy, sort_keys=True).encode()).hexdigest()}]
@@ -352,14 +364,13 @@ def test_bs011_replay_carries_migrated_provenance_through_http(tmp_path):
         db.execute("UPDATE games SET acknowledgements = ? WHERE id = ?",
                    (json.dumps(stored), game["id"]))
         db.execute("DROP TABLE IF EXISTS rules_version")
-        db.execute("DROP TABLE IF EXISTS reopened_acknowledgements")
         db.execute("PRAGMA user_version = 11")
-    with CurrentClient(create_app(data_dir=data)) as client:
+    with CurrentClient(create_app(data_dir=data, profile_dir=profile_dir)) as client:
         replayed = client.post(f"{base}/games/{game['id']}/replay",
                                json={"draft_choice": "copy_draft"})
         assert replayed.status_code == 201, replayed.text
         replay = replayed.json()["games"][-1]
-        assert client.get("/api/reopened-acknowledgements").json() == []
+        assert client.get("/api/lapsed-acknowledgements").json() == []
     assert replay["replay_of"] == game["id"]
     assert replay["state"]["violations"] == [{
         "turn_index": 0, "rule": "wasted_ban", "status": "acknowledged", "reason": reason,

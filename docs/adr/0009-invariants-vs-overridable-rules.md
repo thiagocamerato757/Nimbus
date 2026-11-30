@@ -38,8 +38,11 @@ Without mirroring, a repetition produces the duplicate Violation, so it stays ou
 
 ## Amendment (2026-11-29): a rule change reopens, never rewrites
 
-When a rule change makes a stored Acknowledgement stop matching, its Violation reopens. Nimbus never recomputes stored fingerprints to keep an Acknowledgement acknowledged, so reopening never stores wrong data.
+When a rule change makes a stored Acknowledgement stop matching, its Violation reopens. Nimbus never recomputes stored fingerprints to keep an Acknowledgement acknowledged, so reopening never stores wrong data. The schema-12 migration of Disabled-ban Acknowledgements ([ADR 0016](0016-title-profile-format.md), amended 2026-11-28) predates this policy and stays. No further fingerprint-recomputing migrations are added.
 
-On the first start after a rules update (`RULES_VERSION` in the engine), every reopened Acknowledgement is logged. The UI shows a one-time list of what reopened until the analyst dismisses it, and each Violation can then be acknowledged again.
+On the first start after a rules update (`RULES_VERSION` in the engine), the UI summarizes the **Acknowledgements that no longer apply**: every stored Acknowledgement whose Violation, with the same turn and rule, is Open again, whatever the cause. Each item names its cause when it is known:
 
-The schema-12 migration of Disabled-ban Acknowledgements ([ADR 0016](0016-title-profile-format.md), amended 2026-11-28) predates this policy and stays. No further fingerprint-recomputing migrations are added.
+- **correction:** undoing the Series' recorded corrections, latest first, makes the Acknowledgement match again. Such a correction was already explained when it was saved, so this list is a summary.
+- **rules update:** the Acknowledgement was stored under an earlier `RULES_VERSION`. Every new Acknowledgement records the version its fingerprint was computed with.
+
+Each newly listed item is logged once. The list survives restarts and is never repeated. Dismissing it stores, for each item, its Violation's fingerprint at that moment. On a later rules update, a dismissed item is listed again only if that fingerprint changed. No earlier version's rule code is kept.

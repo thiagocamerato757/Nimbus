@@ -19,9 +19,9 @@ from nimbus.models import (
     ActionEdit,
     DraftAction,
     Game,
+    LapsedAcknowledgement,
     Player,
     PlayerAssignment,
-    ReopenedAcknowledgement,
     RosterTeam,
     Series,
     TeamId,
@@ -62,7 +62,7 @@ class Store:
         with self.connection() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
+            if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
                 self.create_backup("migration")
             if version == 0:
                 migration = Path(__file__).with_name("migrations") / "001_initial.sql"
@@ -176,7 +176,22 @@ class Store:
                     "PRAGMA user_version = 13; COMMIT;"
                 )
                 version = 13
-            if version != 13:
+            if version == 13:
+                # The summary of Acknowledgements that no longer apply, and what
+                # each dismissed item's Violation was when dismissed (ADR-0009).
+                connection.executescript(
+                    "BEGIN; DROP TABLE IF EXISTS reopened_acknowledgements; "
+                    "CREATE TABLE IF NOT EXISTS lapsed_acknowledgements "
+                    "(position INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT NOT NULL, "
+                    "turn_index INTEGER NOT NULL, rule TEXT NOT NULL, item TEXT NOT NULL, "
+                    "UNIQUE (game_id, turn_index, rule)); "
+                    "CREATE TABLE IF NOT EXISTS dismissed_lapsed_acknowledgements "
+                    "(game_id TEXT NOT NULL, turn_index INTEGER NOT NULL, rule TEXT NOT NULL, "
+                    "violation_fingerprint TEXT, PRIMARY KEY (game_id, turn_index, rule)); "
+                    "PRAGMA user_version = 14; COMMIT;"
+                )
+                version = 14
+            if version != 14:
                 raise RuntimeError(f"Unsupported Nimbus database schema: {version}")
 
     def _migrate_disabled_ban_acknowledgements(self, connection: sqlite3.Connection) -> None:
@@ -389,29 +404,52 @@ class Store:
         with self.connection() as connection:
             return int(connection.execute("SELECT version FROM rules_version").fetchone()[0])
 
-    def record_reopened(
-        self, version: int, reopened: Sequence[ReopenedAcknowledgement]
-    ) -> None:
-        """Add reopened Acknowledgements to the one-time list and move to ``version``."""
-        with self.connection() as connection:
-            connection.executemany(
-                "INSERT INTO reopened_acknowledgements (item) VALUES (?)",
-                [(item.model_dump_json(),) for item in reopened],
-            )
-            connection.execute("UPDATE rules_version SET version = ?", (version,))
+    def record_lapsed(
+        self, version: int, lapsed: Sequence[LapsedAcknowledgement]
+    ) -> list[LapsedAcknowledgement]:
+        """Add new items to the summary, move to ``version``, return what was added.
 
-    def list_reopened(self) -> list[ReopenedAcknowledgement]:
+        An item already listed is not added again. A dismissed item is added again
+        only when its Violation's fingerprint changed since it was dismissed.
+        """
+        added = []
+        with self.connection() as connection:
+            for item in lapsed:
+                key = (item.game_id, item.turn_index, item.rule)
+                dismissed = connection.execute(
+                    "SELECT violation_fingerprint FROM dismissed_lapsed_acknowledgements "
+                    "WHERE game_id = ? AND turn_index = ? AND rule = ?",
+                    key,
+                ).fetchone()
+                if dismissed is not None and dismissed[0] == item.violation_fingerprint:
+                    continue
+                inserted = connection.execute(
+                    "INSERT OR IGNORE INTO lapsed_acknowledgements "
+                    "(game_id, turn_index, rule, item) VALUES (?, ?, ?, ?)",
+                    (*key, item.model_dump_json()),
+                )
+                if inserted.rowcount:
+                    added.append(item)
+            connection.execute("UPDATE rules_version SET version = ?", (version,))
+        return added
+
+    def list_lapsed(self) -> list[LapsedAcknowledgement]:
         with self.connection() as connection:
             return [
-                ReopenedAcknowledgement.model_validate_json(row["item"])
+                LapsedAcknowledgement.model_validate_json(row["item"])
                 for row in connection.execute(
-                    "SELECT item FROM reopened_acknowledgements ORDER BY position"
+                    "SELECT item FROM lapsed_acknowledgements ORDER BY position"
                 )
             ]
 
-    def dismiss_reopened(self) -> None:
+    def dismiss_lapsed(self, fingerprints: dict[tuple[str, int, str], str | None]) -> None:
+        """Clear the summary, remembering each item's Violation fingerprint now."""
         with self.connection() as connection:
-            connection.execute("DELETE FROM reopened_acknowledgements")
+            connection.executemany(
+                "INSERT OR REPLACE INTO dismissed_lapsed_acknowledgements VALUES (?, ?, ?, ?)",
+                [(*key, fingerprint) for key, fingerprint in fingerprints.items()],
+            )
+            connection.execute("DELETE FROM lapsed_acknowledgements")
 
     def save_rules(self, series: Series) -> None:
         with self.connection() as connection:

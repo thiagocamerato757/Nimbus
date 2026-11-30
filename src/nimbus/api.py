@@ -23,13 +23,14 @@ from nimbus.engine import (
     first_selection_prefill,
     game_assignments,
     is_drafted_or_closed,
+    lapsed_acknowledgements,
     next_game_block,
     propose_settings,
     record_entry,
     record_first_selection,
-    reopened_acknowledgements,
     replay_block,
     settings_impact,
+    violation_fingerprint,
     void_game,
 )
 from nimbus.local_access import LocalAccess
@@ -39,9 +40,9 @@ from nimbus.models import (
     Fearless,
     Game,
     GameView,
+    LapsedAcknowledgement,
     OverrideReason,
     Player,
-    ReopenedAcknowledgement,
     RosterTeam,
     RuleSettings,
     Series,
@@ -223,29 +224,32 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
         profile_error = error
 
     if profile_error is None and store.rules_version() < RULES_VERSION:
-        # A rule change reopens Acknowledgements that stop matching; nothing is
-        # rewritten. Each is logged once and listed once in the UI (ADR-0009,
-        # amended 2026-11-29). Wait until every Series' profile loads.
+        # After a rules update, summarize every Acknowledgement that no longer
+        # applies, whatever the cause; nothing is rewritten. Each newly listed item
+        # is logged once (ADR-0009, amended 2026-11-29). Wait until every Series'
+        # profile loads.
         stored = store.list_series()
         if all(series.profile_id in loaded_profiles for series in stored):
-            reopened = [
+            lapsed = [
                 item
                 for series in stored
-                for item in reopened_acknowledgements(
+                for item in lapsed_acknowledgements(
                     series, loaded_profiles[series.profile_id].catalog
                 )
             ]
-            for item in reopened:
+            causes = {"rules_update": "rules update", "correction": "correction", None: "unknown"}
+            for item in store.record_lapsed(RULES_VERSION, lapsed):
                 logging.getLogger(__name__).warning(
-                    "Reopened %s Acknowledgement after a rules update: Series %s, Game %s (%s), "
+                    "%s Acknowledgement no longer applies (cause: %s): Series %s, Game %s (%s)%s, "
                     "turn %s",
                     item.rule,
+                    causes[item.cause],
                     item.series_id,
                     item.game_number,
                     item.game_id,
+                    " (replay)" if item.replay else "",
                     item.turn_index + 1,
                 )
-            store.record_reopened(RULES_VERSION, reopened)
 
     profile_root = profile_dir or Path(os.environ.get("NIMBUS_PROFILE_DIR", DEFAULT_PROFILE_DIR))
 
@@ -353,13 +357,26 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
         store.save_player(player)
         return player
 
-    @app.get("/api/reopened-acknowledgements")
-    def get_reopened() -> list[ReopenedAcknowledgement]:
-        return store.list_reopened()
+    @app.get("/api/lapsed-acknowledgements")
+    def get_lapsed() -> list[LapsedAcknowledgement]:
+        return store.list_lapsed()
 
-    @app.post("/api/reopened-acknowledgements/dismiss")
-    def dismiss_reopened() -> list[ReopenedAcknowledgement]:
-        store.dismiss_reopened()
+    @app.post("/api/lapsed-acknowledgements/dismiss")
+    def dismiss_lapsed() -> list[LapsedAcknowledgement]:
+        """Clear the summary, remembering each Violation's fingerprint now, so an
+        item returns after a later rules update only if its Violation changed."""
+        listed = store.list_lapsed()
+        known = {series.id: series for series in store.list_series()}
+        store.dismiss_lapsed(
+            {
+                (item.game_id, item.turn_index, item.rule): violation_fingerprint(
+                    known[item.series_id], item.game_id, item.turn_index, item.rule
+                )
+                if item.series_id in known
+                else item.violation_fingerprint
+                for item in listed
+            }
+        )
         return []
 
     @app.get("/api/teams")

@@ -130,6 +130,8 @@ class Acknowledgement(Value):
     carried_from: tuple[CarriedAcknowledgement, ...] = Field(default=(), exclude_if=lambda v: not v)
     # The rule this Acknowledgement was stored under before a schema migration.
     migrated_from: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    # The engine's RULES_VERSION when this fingerprint was computed; 1 before it existed.
+    rules_version: int = Field(default=1, exclude_if=lambda v: v == 1)
     reason: OverrideReason
 
 
@@ -145,16 +147,23 @@ class AcknowledgementMigration(Value):
     outcome: MigrationOutcome
 
 
-class ReopenedAcknowledgement(Value):
-    """A stored Acknowledgement that stopped matching after a rule change."""
+class LapsedAcknowledgement(Value):
+    """A stored Acknowledgement that no longer applies: its Violation is Open again.
+
+    ``cause`` is known when undoing recorded corrections makes it apply again
+    ("correction") or when it was stored under an earlier rules version
+    ("rules_update"). ``violation_fingerprint`` identifies the Violation as it is now.
+    """
 
     series_id: str
-    series_label: str
     game_id: str
     game_number: int
+    replay: bool
     turn_index: int
     rule: str
     reason: OverrideReason
+    cause: Literal["rules_update", "correction"] | None
+    violation_fingerprint: str
 
 
 class Violation(Value):

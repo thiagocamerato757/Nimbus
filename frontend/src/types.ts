@@ -40,9 +40,10 @@ export interface Series {
   rule_snapshot: { rule_settings: { banning_locked: 'allow' | 'warn' | 'reject'; same_character_twice: 'allow' | 'reject'; voided_games_count: boolean }; disabled_characters: string[]; sides: string[] | null; sides_coupled: boolean; first_pick_side: string | null; default_first_selection_holder: "none" | "loser" | "winner" | "alternate"; series_format: SeriesFormat; fearless: Fearless; draft_order: { id: string; name: string; turns: Turn[] } };
   games: Game[];
 }
-export interface ReopenedAcknowledgement {
-  series_id: string; series_label: string; game_id: string; game_number: number; turn_index: number; rule: string;
+export interface LapsedAcknowledgement {
+  series_id: string; game_id: string; game_number: number; replay: boolean; turn_index: number; rule: string;
   reason: { category: 'official_ruling' | 'profile_mismatch' | 'earlier_entry_wrong' | 'other'; note: string | null };
+  cause: 'rules_update' | 'correction' | null; violation_fingerprint: string;
 }
 export interface ImpactViolation { game_id: string; game_number: number; turn_index: number; rule: string; character_id: string | null }
 // Derived by the engine (BS-013); the UI only renders it.
