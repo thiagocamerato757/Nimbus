@@ -128,11 +128,47 @@ class Acknowledgement(Value):
     rule: str
     fingerprint: str
     carried_from: tuple[CarriedAcknowledgement, ...] = Field(default=(), exclude_if=lambda v: not v)
+    # The rule this Acknowledgement was stored under before a schema migration.
+    migrated_from: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    # The engine's RULES_VERSION when this fingerprint was computed; 1 before it existed.
+    rules_version: int = Field(default=1, exclude_if=lambda v: v == 1)
     reason: OverrideReason
+
+
+MigrationOutcome = Literal["migrated", "kept_not_matching", "kept_no_action"]
+
+
+class AcknowledgementMigration(Value):
+    """What a schema migration did with one stored Acknowledgement."""
+
+    game_id: str
+    game_number: int
+    turn_index: int
+    outcome: MigrationOutcome
+
+
+class LapsedAcknowledgement(Value):
+    """A stored Acknowledgement that no longer applies: its Violation is Open again.
+
+    ``cause`` is known when undoing recorded corrections makes it apply again
+    ("correction") or when it was stored under an earlier rules version
+    ("rules_update"). ``violation_fingerprint`` identifies the Violation as it is now.
+    """
+
+    series_id: str
+    game_id: str
+    game_number: int
+    replay: bool
+    turn_index: int
+    rule: str
+    reason: OverrideReason
+    cause: Literal["rules_update", "correction"] | None
+    violation_fingerprint: str
 
 
 class Violation(Value):
     carried_from: tuple[CarriedAcknowledgement, ...] = Field(default=(), exclude_if=lambda v: not v)
+    migrated_from: str | None = Field(default=None, exclude_if=lambda v: v is None)
     turn_index: int
     rule: str
     status: Literal["open", "acknowledged"]
@@ -206,7 +242,10 @@ class PlayerPool(Value):
 
 
 class DraftState(Value):
+    # Each reason a Character is unavailable for the rest of the Series stays a
+    # separate field (with ``locks``), so the UI can show why.
     disabled_characters: tuple[str, ...] = ()
+    retired_characters: tuple[str, ...] = ()
     status: Literal["Drafting", "Drafted", "Closed", "Voided"] = "Drafting"
     result_pending: bool = False
     missing: tuple[str, ...] = ()
@@ -217,6 +256,13 @@ class DraftState(Value):
     violations: tuple[Violation, ...] = ()
     notices: tuple[Notice, ...] = ()
     profile_update_hints: tuple[str, ...] = ()
+
+    def unavailable_for_series(self, team: TeamId) -> frozenset[str]:
+        """What ``team`` cannot use for the rest of the Series: its Fearless Locks,
+        the Disabled List and Retired Characters. Remaining excludes all of it."""
+        return frozenset(
+            (*self.locks[team], *self.disabled_characters, *self.retired_characters)
+        )
 
 
 class GameView(Game):
@@ -238,3 +284,36 @@ class SeriesView(Series):
     next_first_selection_holder: TeamId | None = None
     progress: SeriesProgress
     games: tuple[GameView, ...] = ()
+
+
+class SeriesPool(Value):
+    """A Player's Declared Pool as one Series Team uses it."""
+
+    player_id: str
+    team_id: TeamId
+    declared: tuple[str, ...]
+
+
+class ImpactViolation(Value):
+    game_id: str
+    game_number: int
+    turn_index: int
+    rule: str
+    character_id: str | None
+
+
+class RemainingChange(Value):
+    player_id: str
+    team_id: TeamId
+    before: tuple[str, ...]
+    after: tuple[str, ...]
+
+
+class SettingsImpact(Value):
+    """What a proposed rule amendment changes, derived before anything is saved (BS-013)."""
+
+    violations_created: tuple[ImpactViolation, ...]
+    violations_cleared: tuple[ImpactViolation, ...]
+    remaining_changes: tuple[RemainingChange, ...]
+    progress_before: SeriesProgress
+    progress_after: SeriesProgress

@@ -1,5 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { CharacterMultiSelect } from './CharacterMultiSelect';
 import { DisabledList } from './DisabledList';
+import { LapsedAcknowledgements } from './LapsedAcknowledgements';
 import { SeriesSettings } from './SeriesSettings';
 import { ApiError, request, requestSnapshot } from './api';
 import { useLiveQuery } from './useLiveQuery';
@@ -55,6 +57,10 @@ export default function App() {
   const [replayPreview, setReplayPreview] = useState<Game | null>(null);
   const [replayChanges, setReplayChanges] = useState<string[]>([]);
   const [promptWinner, setPromptWinner] = useState<TeamId>('A');
+  // The new Series' own Disabled List: pre-filled from the Workspace list until edited.
+  const [workspaceDisabled, setWorkspaceDisabled] = useState<string[] | null>(null);
+  const [seriesDisabled, setSeriesDisabled] = useState<string[] | null>(null);
+  const onWorkspaceDisabled = useCallback((ids: string[]) => setWorkspaceDisabled(ids), []);
   const profile = profiles.find(p => p.id === (series?.profile_id ?? profileId));
   const current = series?.games.at(-1);
   const nextTurn = current?.state.next_turn;
@@ -214,11 +220,13 @@ export default function App() {
       if (e instanceof ApiError && e.code === 'stale_version') await workspace.refresh();
     } finally { setBusy(false); }
   }
-  function create(event: FormEvent) {
+  async function create(event: FormEvent) {
     event.preventDefault();
-    void save('/series', { profile_id: profileId, team_a: teamA, team_b: teamB, team_a_id: teamAId || null, team_b_id: teamBId || null, our_team: ourTeam || null,
+    const created = await save('/series', { profile_id: profileId, team_a: teamA, team_b: teamB, team_a_id: teamAId || null, team_b_id: teamBId || null, our_team: ourTeam || null,
       draft_order_id: draftOrder || creationProfile?.default_draft_order, series_format: selectedFormat,
-      fearless: chosenFearless, patch: patch || null, record_type: recordType });
+      fearless: chosenFearless, patch: patch || null, record_type: recordType,
+      disabled_characters: seriesDisabled ?? workspaceDisabled ?? undefined });
+    if (created) setSeriesDisabled(null);
   }
   function start(event: FormEvent) {
     event.preventDefault();
@@ -259,6 +267,7 @@ export default function App() {
     return game.state.violations.map(violation => <div key={`${violation.turn_index}-${violation.rule}`}>
       <p>{t(violation.status === 'acknowledged' ? 'acknowledgedViolation' : 'openViolation')} · {t('turn', { number: violation.turn_index + 1, team: teamName(game.actions.find(a => a.turn_index === violation.turn_index)!.team_id), kind: '' })} · {errorText(violation.rule)}
         {violation.carried_from?.map((source, index) => <span key={`${source.game_id}-${index}`}> · <a href={`#game-${source.game_id}`}>{t('carriedFrom', {number: source.game_number})}</a></span>)}
+        {violation.migrated_from && <span> · {t('migratedFrom', { rule: violation.migrated_from })}</span>}
         {violation.reason && <> · {t(violation.reason.category)}{violation.reason.note && <> · {violation.reason.note}</>}</>}
       </p>
       {violation.status === 'open' && !preview && <form onChangeCapture={() => setEditVersion(previous => previous ?? version)} onSubmit={event => {
@@ -304,6 +313,7 @@ export default function App() {
         </div>
         {series && <div className="badges" data-testid="series-settings"><span>{displayFormat && `${t(displayFormat.kind)} · ${displayFormat.games}`}</span><span className="fearless-badge">{t(series.rule_snapshot.fearless.id)}</span><span>{t(series.record_type)}</span>{series.patch && <span>{series.patch}</span>}</div>}
       </header>
+      {version && <LapsedAcknowledgements series={seriesList} version={version} onDismissed={() => { void workspace.refresh(); }} />}
       {(error || workspace.error || people.error || teams.error) && <div role="alert" className="alert">{error || errorText(workspace.error || people.error || teams.error)}{!profiles.length && <button onClick={() => void load()}>{t('retry')}</button>}</div>}
       {!!correctionImpact.length && <div role="status" data-testid="correction-impact">{correctionImpact.map(message => <p key={message}>{message}</p>)}</div>}
       {loading || (!workspace.snapshot && !workspace.error) ? <p role="status">{t('loading')}</p> : !series ? <section className="setup panel">
@@ -311,7 +321,7 @@ export default function App() {
           <h2>{t('setupTitle')}</h2><p>{t('setupDescription')}</p></div>
         <form onChangeCapture={() => setEditVersion(previous => previous ?? version)} onSubmit={create} className="series-form">
           <label>{t('titleProfile')}<select value={profileId} onChange={event => {
-            setProfileId(event.target.value); setDraftOrder(''); setFormatIndex(''); setVariant(''); setSide(profiles.find(p => p.id === event.target.value)?.sides[0] ?? '');
+            setProfileId(event.target.value); setWorkspaceDisabled(null); setSeriesDisabled(null); setDraftOrder(''); setFormatIndex(''); setVariant(''); setSide(profiles.find(p => p.id === event.target.value)?.sides[0] ?? '');
           }}>{profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
           <div className="form-pair"><label>{t('teamA')}<input disabled={!!teamAId} value={teamA} onChange={e => setTeamA(e.target.value)} required maxLength={100} /></label>
             <label>{t('teamB')}<input disabled={!!teamBId} value={teamB} onChange={e => setTeamB(e.target.value)} required maxLength={100} /></label></div>
@@ -343,9 +353,11 @@ export default function App() {
           </>}
           <label>{t('recordType')}<select aria-label={t('recordType')} value={recordType} onChange={e => setRecordType(e.target.value)}><option value="official">{t('official')}</option><option value="scrim">{t('scrim')}</option></select></label>
           <label>{t('seriesPatch')}<input value={patch} onChange={e => setPatch(e.target.value)} maxLength={100} /></label>
+          {creationProfile && <CharacterMultiSelect label={t('seriesDisabled')} catalog={creationProfile.catalog}
+            value={seriesDisabled ?? workspaceDisabled ?? []} disabled={workspaceDisabled === null} onChange={setSeriesDisabled} />}
           <button className="primary" disabled={busy || !profile || invalidCombination}>{busy ? t('saving') : t('create')}</button>
         </form>
-        {creationProfile && <DisabledList key={creationProfile.id} profile={creationProfile} onSaved={() => { setEditVersion(null); void workspace.refresh(); }} />}
+        {creationProfile && <DisabledList key={creationProfile.id} profile={creationProfile} onLoaded={onWorkspaceDisabled} onSaved={() => { setEditVersion(null); void workspace.refresh(); }} />}
       </section> : <>
         {profile && <SeriesSettings key={series.id} series={series} profile={profile} players={players} version={version} onSaved={() => { void workspace.refresh(); }} />}
         <p data-testid="series-score">{series.teams.map(team => `${team.name} ${series.progress.score[team.id]}`).join(' · ')}{series.progress.ended && <> · {t('seriesEnded')}</>}</p>
@@ -428,7 +440,7 @@ export default function App() {
           </section>
           {!!current.actions.length && !current.voided && <button disabled={busy} onClick={() => void save(`/series/${series.id}/games/${current.id}/actions/${current.actions.at(-1)!.turn_index}/clear`, {})}>{t('clearLatest')}</button>}
           <div data-testid="rule-notices" role="status">
-            {current.state.notices.map(notice => <p key={`notice-${notice.turn_index}`}>{errorText(notice.rule)}</p>)}
+            {current.state.notices.map(notice => <p key={`notice-${notice.turn_index}-${notice.rule}`}>{errorText(notice.rule)}</p>)}
             {violationList(current)}
           </div>
           {!!current.state.profile_update_hints.length && <p data-testid="profile-update-hint">{t('profileUpdateHint')}</p>}

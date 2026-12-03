@@ -1,5 +1,9 @@
 # Agents
 
+## Language
+
+Talk to the developer in Brazilian Portuguese. Write everything in the repository in English: code, comments, tests, docs, `AI_SHOWCASE.md`, commit messages, and issue and PR text. The exception is localized product content, such as the pt-BR Observation templates and game-term lists of ADR 0024.
+
 ## Agent skills
 
 ### Issue tracker

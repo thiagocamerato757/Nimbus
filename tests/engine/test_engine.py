@@ -320,8 +320,14 @@ def test_bs009_structural_errors_cannot_be_overridden(profile, assignments, char
         )
 
 
-def test_bs009_duplicate_allow_creates_no_violation(profile, assignments, character_ids):
-    from nimbus.engine import record_entry
+def test_bs009_duplicate_allow_repeated_ban_is_a_wasted_ban_not_a_duplicate(
+    profile, assignments, character_ids
+):
+    # Under "allow" the duplicate Game Rule concerns picks only. Since the
+    # developer decision of 2026-11-28 (PR #39 review), the repeated ban below
+    # is a wasted ban instead, following banning_locked ("reject" here).
+    from nimbus.engine import record_entry, validate_action
+    from nimbus.models import OverrideReason
 
     settings = profile.snapshot().model_copy(
         update={
@@ -330,22 +336,30 @@ def test_bs009_duplicate_allow_creates_no_violation(profile, assignments, charac
             )
         }
     )
+    assert settings.rule_settings.banning_locked == "reject"
     current = Game(id="current", number=1, assignments=assignments)
-    for _ in range(2):
+    for repeat in (False, True):
         turn = derive_state(settings, profile.catalog, [current], current).next_turn
+        action = DraftAction(
+            turn_index=turn.index,
+            team_id=turn.team_id,
+            kind=turn.kind,
+            character_id=character_ids[0],
+        )
+        assert validate_action(settings, profile.catalog, [current], current, action) == (
+            "wasted_ban" if repeat else None
+        )
         current = record_entry(
             settings,
             profile.catalog,
             [current],
             current,
-            DraftAction(
-                turn_index=turn.index,
-                team_id=turn.team_id,
-                kind=turn.kind,
-                character_id=character_ids[0],
-            ),
+            action,
+            OverrideReason(category="official_ruling") if repeat else None,
         )
-    assert derive_state(settings, profile.catalog, [current], current).violations == ()
+    assert [v.rule for v in derive_state(settings, profile.catalog, [current], current).violations] == [
+        "wasted_ban"
+    ]
 
 
 @given(data=st.data())

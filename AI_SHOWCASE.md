@@ -717,3 +717,321 @@ Measured total through those per-session cutoffs: **24,331,555 input**, includin
 **First-attempt outcome and fixes:** #15's expected TDD failures reached green, with sandbox/cache/tool retries. #16 needed a production fix to refresh catalog files without reparsing invalid edited rule files; unchanged BS-014 regression then passed. Its first browser full run exposed an existing Replay test read race; a persisted timeline marker now gates its existing assertions. #17 fixed missing translation keys/import hygiene and two focused browser locator failures; its interrupted API red run is explicitly not claimed as observed red-green. Primary retries: GitHub sandbox network failure, unavailable generic Python shim, one invalid `tail` inspection, and initial HTTPS push missing a Git credential helper; retry with authenticated `gh auth git-credential` succeeded. No assertion was weakened to claim success. Detailed negative evidence remains in the published packs.
 
 **Claude review status: pending.** Before merging PR #38, run `sail-skills:code-review` in Claude Code against `dev` (or the corresponding PR range), and append its findings/status when available. No merge performed.
+
+## Claude Code review of PR #38 — 2026-11-28
+
+`sail-skills:code-review` ran on [PR #38](https://github.com/thiagocamerato757/Nimbus/pull/38) against `dev`. The PR had already been merged (`20f32fe`), so the range used is the pre-merge base: `7bb12d9...bcebc38`. This review is read-only.
+
+- **Time:** 16:24:55Z to 16:28:24Z (about 3.5 min). The Standards reviewer took 76.5s and the Spec reviewer 136.5s, in parallel.
+- **Usage (subagent notifications; total tokens only, with no input/output/cache split available):**
+  - Standards reviewer: 66,168 tokens, 8 tool calls.
+  - Spec reviewer: 100,666 tokens, 14 tool calls.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Verification:** the primary agent checked two findings in the code: `CreateSeries` has no `disabled_characters` field (`api.py:73`), and the bare `next(...)` in `propose_settings` (`engine.py:669`). No tests were run; this is a read-only review.
+- **Claude review status: completed, after the merge. Follow-up recommended.**
+- **Spec findings:** (1) a Series-specific Disabled List cannot be set at creation; it is only copied from the Workspace list (#16 AC). (2) `POST /api/series/{id}/disabled` saves without the preview (#17 AC; the UI does use the preview). (3) The Remaining Pool and Violation diff for the preview is computed in the client, not by the Series service. (4) Scope creep: bans of a Disabled Character are rejected (BS-015 only covers picks), and the meaning of `allow` in validation changed (recorded as an ADR-0016 amendment). (5) Retired Characters count as Remaining but are never Available Now. (6) `next(...)` without a default in `propose_settings` returns a 500 instead of a refusal. (7) The BS-002/BS-004 engine tests use a team id that doesn't own the turn.
+- **Standards:** no documented-standard violation. Judgement calls: `api.py` re-reads `*.rules.yaml` by hand (duplicates `profiles.py`), and the multi-select and catalog-name lookup are repeated across the frontend. Also: the `seriesId` prop of `DisabledList` is unused, the rule-code list is kept in both `engine.py` and `App.tsx`, the preview diff in `SeriesSettings.tsx` is derived domain logic, and `create_app` keeps growing.
+- **Fixes:** none applied; awaiting the developer.
+
+## PR #38 review fixes and pre-merge review of PR #39 — 2026-11-28
+
+Task: fix the six findings from the PR #38 review and apply the developer's two rule decisions, test first, in a new PR from `dev` ([PR #39](https://github.com/thiagocamerato757/Nimbus/pull/39), branch `fix/pr38-review`). Also record the remaining smells in [#35](https://github.com/thiagocamerato757/Nimbus/issues/35#issuecomment-7243015980). From now on, review runs **before** merging.
+
+- **Roles:** the primary Claude Code agent wrote the tests and the fix. Two read-only subagents then ran the two-axis `code-review` on PR #39 before any merge.
+- **Time:** from 17:00:11Z to this record (about 31 minutes). This includes three full Python runs (about 3–3.5 min each) and one full Playwright run (3.4 min). The reviewers ran in parallel from 17:26:52Z; Standards took 86.1s.
+- **Usage:**
+  - Standards reviewer: 82,078 tokens, 7 tool calls.
+  - Spec reviewer: 99,491 tokens, 18 tool calls, 388.7s (it ran the full Python suite).
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Test first:**
+  - The new engine and API tests failed before the change, for the expected reasons: the `StopIteration` from `engine.py:669`; the missing `settings_impact`, `SeriesPool` and `ImpactViolation`; Retired Characters still Remaining; Disabled bans rejected under allow/warn; `CreateSeries` refusing `disabled_characters` as an extra field; the `/series/{id}/disabled` endpoints still answering 200; no `impact` in the preview.
+  - The new `disabled-lists.spec.ts` journey failed against the `dev` frontend (element not found) and passed with the change.
+  - The override tests for allowed duplicates passed straight away. That confirms they were already overridable Game Rules; nothing changed there.
+  - The rewritten BS-002/BS-004 engine tests also passed straight away, as expected for a test-only fix.
+- **Unplanned fixes:**
+  - The first version of the new duplicate and Retired engine tests was messy. It was rewritten around a new `next_entry` fixture before running.
+  - Importing `hypothesis.settings` shadowed local names; it was renamed to `hypothesis_settings`.
+  - The version-guard test used the removed endpoint to make its competing edit; it was pointed at `/settings` with the same assertions.
+  - `git diff --check` flagged blank lines at the end of three docs; they were removed.
+  - The first HTTPS push failed for lack of a Git credential helper. The retry with `gh auth git-credential` succeeded.
+- **Validation:**
+  - Python: 394 tests passed (baseline 367).
+  - Playwright: 31 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy (strict), Ruff and `git diff --check` are clean.
+- **Claude review of PR #39: completed before merge, changes requested. The stopping rule applies, so the PR is not merged and the branch is kept.**
+  - **Standards:** no documented-standard violation.
+    - Wording: CONTEXT.md says "retirement" instead of the glossary term "Retired Character", and the ADR 0013 amendment mixes two decisions under one heading.
+    - Smells: the `banning_locked` reject/warn cascade is repeated for `wasted_ban` and `disabled_character`; `_series_remaining` repeats `derive_player_pool`'s set subtraction; the `owner` map is copied in three test fixtures; `before`/`after` views are still returned but unused by the UI.
+    - Naming: `number`/`following` would read better as `game_number`/`next_game_number`.
+    - Placement: `SeriesPool`/`RemainingChange` share fields, and `series_pools` defines "the Players of a Series" in the HTTP layer.
+  - **Spec:**
+    - (1) No test runs `settings_impact` for a Fearless change at either seam (BS-013 "proposes a different Fearless Variant"). The reviewer confirmed the behaviour with a scratch check.
+    - (2) Under allow, a Team banning a Character twice, or banning one already picked, is still silent. ADR 0016 limits "same-Team repeats" to picks, which is an interpretation for the developer to confirm.
+    - (3) Remaining is measured after every recorded Game, including the one in progress, and the Players are Lineup plus current Roster. Both are interpretations of "every Player".
+    - (4) Unrequested changes: `DraftState.disabled_characters` became `unavailable` (API shape); `CharacterMultiSelect` fixes a #35 smell; the #35 note goes past the stated decision by also deriving the UI's overridable-rule list from the response.
+- **Fixes after review:** none yet; awaiting the developer.
+
+## PR #39 round two and its pre-merge review — 2026-11-28
+
+Task: apply the developer's three decisions on the PR #39 review and add the missing BS-013 Fearless impact tests (commit `152d966`). Then review only this round (`38376e4...152d966`) under the same stopping rule.
+
+- **Roles:** the primary Claude Code agent did the work; two read-only subagents reviewed this round's diff (Standards and Spec).
+- **Time:**
+  - From 17:37:50Z to this record (about 26 minutes), with two full Python runs (about 3–3.5 min each) and one full Playwright run (3.1 min).
+  - The reviewers ran in parallel from 17:55:31Z: Standards took 89.2s, Spec 268.6s.
+- **Usage:**
+  - Standards reviewer: 70,786 tokens, 9 tool calls.
+  - Spec reviewer: 71,952 tokens, 15 tool calls.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Test first:**
+  - The new wasted-ban engine tests failed for the 12 newly covered cases: already banned, opponent's pick and Disabled, each under warn and reject, on both profiles.
+  - The new Fearless `settings_impact` engine test failed, showing a current-Game pick changing Remaining.
+  - The `retired_characters` and `disabled_characters` field assertions failed.
+  - The API wasted-ban test failed with a 201 instead of a 409.
+  - The API Fearless impact assertions passed straight away. This is coverage only: in that scenario both measures agree.
+- **Pre-existing tests changed to follow the decisions:**
+  - `test_bs009_duplicate_allow_creates_no_violation`: two consecutive bans under `allow` now need a `wasted_ban` Override.
+  - `test_bs015_disabled_entry_needs_override`: a Disabled ban now gives `wasted_ban`.
+  - `test_bs013_disabled_preview_shows_created_cleared_violations_and_remaining`: a recorded ban that becomes Disabled now gives `wasted_ban`.
+  - Round one's `test_banning_a_disabled_character_follows_banning_locked` was deleted and replaced by `test_wasted_ban_engine.py`.
+- **Unplanned fixes:**
+  - The synthetic Draft Order has no ban after a pick, so the tests insert a late ban pair.
+  - The stored-fingerprint test was made to compare against the old payload.
+  - A blank line at the end of one test file was removed.
+- **Validation:**
+  - Python: 422 tests passed.
+  - Playwright: 31 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy, Ruff and `git diff --check` are clean.
+- **Claude review of round two: completed before merge, changes requested. The stopping rule applies, so the PR is not merged and the branch is kept.**
+  - **Spec:**
+    - (1) **Reproduced by the primary agent.** An Acknowledged `disabled_character` Violation on a Disabled ban, as PR #38 (already in `dev`) stores it, comes back as an **Open** `wasted_ban`. Nothing migrates it or says so.
+    - (2) Coverage lost: the deleted round-one test was the only one checking that a Disabled **pick** stays `disabled_character` under warn and allow.
+    - (3) Guessed precedence: with `same_character_twice: reject`, a repeated ban is never a wasted ban. A repeated ban of a Fearless-locked Character therefore loses the `wasted_ban` it used to get (overlaps BS-003). The decision did not settle this.
+    - (4) `retired_characters` is an addition, but fits "the UI needs the reason".
+    - Judged faithful: the current-Game Remaining with an empty Game 1 before any Game, and the mirroring exception for the banning Team's own pick.
+  - **Standards:** no documented-standard violation.
+    - Wording: "wasted ban" is used in CONTEXT.md but not defined there. "Remaining in the current Game" (ADR 0013, `settings_impact`) does not match the glossary's "for the rest of the Series".
+    - Duplication: the Remaining exclusions are now written in two places (in `_base_state` and `derive_player_pool`), a regression from `_unavailable`, suggesting a `DraftState` method. The same-Game cause comprehension is repeated in `_fingerprint`.
+    - Naming: `_used` returns what is unusable; `test_bs009_duplicate_allow_creates_no_violation` now asserts a Violation; `reason`/`REASONS` clash with the Override reason.
+    - Unused for now: no frontend code reads `disabled_characters` or `retired_characters` yet.
+- **Fixes after review:** none yet; awaiting the developer.
+
+## PR #39 round three and its pre-merge review — 2026-11-28 to 2026-11-29
+
+Task: apply the developer's decisions on round two (commit `0b3dea4`):
+
+- migrate Disabled-ban Acknowledgements;
+- give a repeated ban independent duplicate and wasted-ban Violations;
+- restore the lost test;
+- rename `_used`, the BS-009 test and the wasted-ban test's "reason";
+- add one `DraftState` method for the Remaining exclusions;
+- define "Wasted ban" in CONTEXT.md;
+- add #35 item 19.
+
+Then review only this round (`babdab9...0b3dea4`) under the same stopping rule.
+
+- **Roles:** the primary Claude Code agent did the work; two read-only subagents reviewed the round.
+- **Time:**
+  - Work ran from 2026-11-28T18:06:54Z to the push at 18:18:12Z (about 11 min). This includes one full Python run (3.7 min) and one full Playwright run (2.6 min).
+  - Both reviewers stopped early on an API rate limit (the 5-hour usage limit, HTTP 429), shortly after they started. **Pause:** they waited until the developer said "continue", then resumed at 2026-11-29T01:48:53Z. The pause is wall time with no work and is not counted as effort.
+  - After the resume, Standards took 80.3s and Spec 189.3s, as reported at completion.
+- **Usage:**
+  - Standards reviewer: 67,379 tokens, 5 tool calls.
+  - Spec reviewer: 72,996 tokens, 15 tool calls.
+  - These counts were reported when each reviewer completed. Whether they include the segment before the failure is not stated.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Process note:** the primary agent answered the previous two turns in French, which no repository instruction asked for. `AGENTS.md` has no Language rule. Replies are now in Brazilian Portuguese, as the developer asked.
+- **Test first:**
+  - Independent Violations failed for the Fearless and Disabled causes on both profiles.
+  - `migrate_disabled_ban_acknowledgements` and `DraftState.unavailable_for_series` were missing.
+  - The schema-12 API test failed: the migrated ban was `wasted_ban` `open`.
+  - The restored Disabled-pick test passed straight away. That is expected: it restores coverage, not behaviour.
+- **Pre-existing tests changed:**
+  - `test_bs009_duplicate_allow_creates_no_violation` was renamed only.
+  - The schema-9 migration test's expected version went from 11 to 12.
+  - Round two's "repeated ban is only a duplicate" test was replaced; decision 2 deliberately reverses it. Its no-other-cause case is kept.
+- **Validation:**
+  - Python: 435 tests passed.
+  - Playwright: 31 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy, Ruff and `git diff --check` are clean.
+- **Claude review of round three: completed before merge, changes requested. The stopping rule applies, so the PR is not merged and the branch is kept.**
+  - **Spec** (it agreed that BS-010 and the ADR 0009 amendment do not contradict decision 2):
+    - (1) **Reproduced by the primary agent.** The migration also acknowledges a stale legacy Acknowledgement. When the banned turn was later corrected to another Disabled Character, the old Acknowledgement (which no longer applied) is migrated with the current action's fingerprint and becomes acknowledged, carrying the earlier note.
+    - (2) **Reproduced.** Under `reject` for duplicates, the `wasted_ban` fingerprint still includes the in-Game repeat. Correcting the earlier occurrence therefore reopens an acknowledged wasted ban whose Disabled cause did not change. The two rules are not fully independent.
+    - (3) Found by reading the code: `create_replay` does not carry `migrated_from` into a Replay.
+    - Notes: no API test covers independent Violations, and an Acknowledgement whose turn has no action stays unmigrated without a log entry.
+  - **Standards:** no documented-standard violation.
+    - CONTEXT.md: "for the rest of the Series" now names two sets, since the wasted-ban check leaves Retired Characters out while Remaining includes them. "Follows the banning setting" is not true for in-Game repeats under `reject`. The entry is in sentence case, unlike the other terms.
+    - Duplication: the migration repeats `save_acknowledgements`, and its double `zip` works out again what changed.
+    - The engine now holds schema-numbered migration logic.
+    - `_base_state` builds `DraftState` in two phases.
+    - Provenance fields are copied one by one from Acknowledgement to Violation (Data Clump).
+    - The legacy fingerprint is built by hand in two tests, and imports inside test functions are inconsistent.
+- **Fixes after review:** none yet; awaiting the developer.
+
+## PR #39 round four and its pre-merge review — 2026-11-29
+
+Task: apply the developer's decisions on round three (commit `70cf8c5`):
+
+- the schema-12 migration migrates only matching Acknowledgements, keeps and logs non-matching ones and ones on turns with no action;
+- a Violation's fingerprint holds exactly its causes (new ADR 0009 amendment), plus the reported correction case as a test;
+- a Replay carries `migrated_from` with `carried_from`;
+- an API test for independent Violations;
+- glossary fixes (Wasted Ban in Title Case, causes for the rest of the Series kept apart from causes in this Game);
+- an `AGENTS.md` Language rule.
+
+Then review only this round (`810e1ad...70cf8c5`) under the same stopping rule.
+
+- **Roles:** the primary Claude Code agent did the work; two read-only subagents reviewed the round.
+- **Time:**
+  - Work ran from 01:55:24Z to the push at 02:06:00Z (about 11 min). This includes one full Python run (3.4 min) and one full Playwright run (3.0 min).
+  - The reviewers ran in parallel from 02:06:00Z: Standards took 148.8s, Spec 491.6s.
+- **Usage:**
+  - Standards reviewer: 75,501 tokens, 16 tool calls.
+  - Spec reviewer: 91,503 tokens, 28 tool calls.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Test first:**
+  - The exact-cause fingerprint tests under `reject` failed for both causes (Disabled and Fearless) on both profiles, as did the test for the banning Team's own pick under mirroring.
+  - The matching-only migration test and the Replay provenance test failed, as did the API migration test (two log lines instead of three; the stale Acknowledgement was migrated) and the API independent-Violations test (the wasted ban reopened).
+  - The `allow` variants of the fingerprint test passed straight away. That is expected: they guard that the in-Game causes stay in the fingerprint.
+- **Changed tests:** only tests added earlier in this unmerged PR changed. The round-three migration engine test was replaced (it drops the "open before migration" check), and the API migration test was extended. No test that exists on `dev` was edited.
+- **Self-audit before the review:** under `allow`, `duplicate_character`'s fingerprint includes the opponent's mirrored picks, which are not causes. This was disclosed to the developer and left unchanged, because fixing it changes stored fingerprints.
+- **Validation:**
+  - Python: 449 tests passed.
+  - Playwright: 31 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy, Ruff and `git diff --check` are clean.
+- **Claude review of round four: completed before merge, changes requested. The stopping rule applies, so the PR is not merged and the branch is kept.**
+  - **Spec:**
+    - (1) **Reproduced.** A `disabled_character` ban Acknowledgement whose ban was later corrected to a skip is kept without a report entry or a log line.
+    - (2) **Reproduced.** Under Fearless Off (`lock_reach: none`), the earlier-Game part of the `wasted_ban` fingerprint still holds the opponent's earlier picks. Correcting one reopens an acknowledged Disabled ban, so the exact-cause rule is broken. There is no stored-data impact, since that rule never fired without a lock before this PR.
+    - (3) Under `allow`, a Fearless-only `wasted_ban` Acknowledgement stored before #39 reopens, with no log, when the same Game also has an earlier ban or an opponent pick of that Character. It needs a decision: accept, document or migrate.
+    - (4) The disclosed `duplicate_character` deviation under `allow` was confirmed. The ADR 0009 amendment states the rule as universal and names no exception.
+    - (5) `mvp.md:1037` still lists the in-Game causes without the mirroring condition.
+    - (6) The BS-011 Replay provenance chain is tested only at the engine seam.
+  - **Standards:**
+    - Documented conflicts: (1) the code breaks "every case is logged" (ADR 0016) for the skip case; (2) the ADR 0016 bullet list and `mvp.md:1037` contradict the glossary's mirroring condition; (3) the new `AGENTS.md` Language rule ("everything in the repository in English") conflicts with ADR 0024's pt-BR product content, so it needs an exception.
+    - Smells:
+      - the migration has two `self.active` token blocks;
+      - the wasted-ban check and its fingerprint repeat the same in-Game predicate, which could drift apart;
+      - the migration outcome literal is written twice, so it wants an alias;
+      - the test helper `_entered` nearly copies `drafted` and adds a fourth `owner` map, and `_settings` hard-codes mirroring;
+      - the names `_entered`, `_legacy` and `every`, more inline imports, and one test comment that is wrong for the Fearless case.
+- **Fixes after review:** none yet; awaiting the developer.
+
+## PR #39 round five and its pre-merge review — 2026-11-29
+
+Task: apply the developer's decisions on round four (commit `155afdc`):
+
+- one cause function per Game Rule (the Violation exists iff its causes are non-empty; the fingerprint hashes the same list);
+- the policy that a rule change reopens Acknowledgements, logs each one and lists them once in the UI, never rewriting stored fingerprints;
+- a skipped ban counts as `kept_not_matching`;
+- the docs and list fixes, and the `AGENTS.md` exception for localized content;
+- a BS-011 provenance API test;
+- the remaining Standards judgement calls moved to #35 (items 20 to 26).
+
+The stopping rule for this round: if no Spec finding is reproduced, merge.
+
+- **Roles:** the primary Claude Code agent did the work; two read-only subagents reviewed the round.
+- **Time:**
+  - Work ran from 02:19:31Z to the push at 02:35:21Z (about 16 min). This includes one full Python run (3.8 min) and one full Playwright run (3.2 min).
+  - The reviewers ran in parallel from 02:35:21Z: Standards took 198.9s, Spec 588.2s.
+- **Usage:**
+  - Standards reviewer: 90,149 tokens, 18 tool calls.
+  - Spec reviewer: 116,806 tokens, 35 tool calls.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Test first:**
+  - Eight engine cases failed before the change (four tests on both profiles): Fearless Off lock causes, the mirrored opponent pick as a duplicate cause, the missing `reopened_acknowledgements`, and the skip case.
+  - The API tests failed: the reopen endpoint returned 404 and the schema was still 12.
+  - The new `reopened.spec.ts` journey failed against the previous frontend (element not found) and passed with the change.
+- **Unplanned fixes:**
+  - A second engine-edit script stopped on a step the first script had already done; it was re-run without that step, and nothing was half-applied.
+  - Ruff removed an unused `Literal` import and sorted imports.
+  - A blank line at the end of a file was removed, and a dead retry branch in the new reopen test was removed.
+- **Validation:**
+  - Python: 459 tests passed.
+  - Playwright: 32 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy, Ruff and `git diff --check` are clean.
+- **Claude review of round five: completed before merge. A Spec finding was reproduced, so the stopping rule applies: the PR is not merged and the branch is kept.**
+  - **Spec, REPRODUCED** by the reviewer over HTTP and by the primary agent at the engine. `reopened_acknowledgements` lists, as reopened by a rules update, any Open Violation that has a stored Acknowledgement on the same turn and rule. That includes Acknowledgements the analyst's own correction had already made stale. Example: an acknowledged Disabled pick of Ahri corrected to Annie; the `disabled_character` causes are the same in both rules versions. The log line and the UI hint ("A rules update changed what causes these Violations") are then false, and every later `RULES_VERSION` bump would sweep in all such Acknowledgements.
+  - **The reviewer also confirmed** that:
+    - every rule path goes through the per-rule cause functions, and `_locks` and the lock causes share `_creates_lock`;
+    - a differential run of 4000 random Series against the previous engine showed identical Violations and notices, with fingerprints changing only for `duplicate_character` under `allow` and `wasted_ban` under Fearless Off (the two intended cases);
+    - nothing stored is rewritten, each item is logged once, and the check waits when a profile fails to load.
+  - **Spec observations:**
+    - a Replay and its Voided source show identical "Game N · turn T" lines;
+    - `README.md:316` still lists the in-Game causes without the mirroring condition;
+    - the list surviving a restart until dismissed, and the logging of the skip case at the store seam, are untested;
+    - the BS-011 API test runs on one profile only;
+    - a test comment still says "(12: …)";
+    - #35 credits this round with the double-`zip` fix, which was already in round four.
+  - **Standards:**
+    - Hard: the persisted `series_label` (" vs " joined in the engine) is shown as-is, skipping the existing `vs` translation key (ADR 0024).
+    - Judgement calls:
+      - `_duplicate_character_causes` repeats `_denies`, and the in-Game cause comprehension appears twice;
+      - `reopened_acknowledgements` repeats `_violations`' loop, and the Acknowledgement lookup now appears three times;
+      - Data Clumps in `game_id`/`game_number`/`turn_index`/`rule` and in the frontend `reason` union;
+      - the startup reconciliation was added to `create_app`;
+      - three more hand-built fingerprint hashes in tests (and the name `earlier_rule`);
+      - a bold "Duplicate" in ADR 0009 reads like a glossary term;
+      - `validate_action` ignores `catalog`.
+- **Fixes after review:** none yet; awaiting the developer.
+
+## PR #39 round six and its pre-merge review — 2026-11-29 to 2026-11-30
+
+Task: apply the developer's decision on round five (commit `4103273`):
+
+- after a rules update, summarize every Acknowledgement that no longer applies, naming its cause when known (correction, or rules update);
+- dismissal memory keeps each item's Violation fingerprint, so an item returns only when that fingerprint changes;
+- the "A vs B" label goes through the `vs` translation key, and Replay rows are labelled;
+- `README.md` and a stale test comment fixed;
+- a test that the list survives a restart, and the BS-011 API test on both profiles;
+- judgement calls moved to #35 (items 27 to 33).
+
+The stopping rule: if no Spec finding is reproduced, merge.
+
+- **Roles:** the primary Claude Code agent did the work; two read-only subagents reviewed the round.
+- **Time:**
+  - Work began at 2026-11-29T02:49:54Z. The session was then interrupted, and the developer resumed it with "continue" on 2026-11-30; the exact resume time was not recorded.
+  - The push was at 2026-11-30T13:38:46Z. The full Python run took 53.6s and the full Playwright run 1.2 min.
+  - The reviewers ran in parallel from 13:38:46Z: Standards took 49.8s, Spec 200.2s.
+  - Effort time for this round is not measurable, because of the unrecorded pause.
+- **Usage:**
+  - Standards reviewer: 57,925 tokens, 7 tool calls.
+  - Spec reviewer: 89,723 tokens, 16 tool calls.
+  - Primary agent: no counter is available in this session.
+  - Billing and credits are unavailable.
+- **Test first:**
+  - The new engine test (causes and `rules_version`) failed on a missing import.
+  - The new journey `lapsed.spec.ts` failed against the round-five frontend and passed with the change.
+  - The API tests were written before the store and API changes and passed once those were done; their red run was not recorded separately.
+- **Changed tests:** `test_reopened_api.py` was replaced by `test_lapsed_api.py`, and `reopened.spec.ts` by `lapsed.spec.ts`; both were added earlier in this PR. The reviewer noted one weaker check: no log line on the restart after dismissal. The BS-011 API test is now parametrized over both profiles, and the schema assertions moved to 14.
+- **Validation:**
+  - Python: 461 tests passed.
+  - Playwright: 32 journeys passed.
+  - Frontend: 21 unit tests passed, and the production build passed.
+  - mypy, Ruff and `git diff --check` are clean.
+- **Claude review of round six: completed before merge. Two Spec findings were reproduced, so the stopping rule applies: the PR is not merged and the branch is kept.**
+  - **(1) REPRODUCED** by the reviewer over HTTP and re-run by the primary agent. A lapse caused by a Series settings amendment is labelled "rules update". The label comes only from `rules_version < RULES_VERSION`, and every Acknowledgement already stored defaults to version 1.
+  - **(2) REPRODUCED.** Dismissal memory is keyed by Game, turn and rule, not by Acknowledgement. A newer Acknowledgement on the same turn and rule that stops applying, while its Violation's fingerprint equals the dismissed one, is never listed.
+  - **The reviewer confirmed:** the undo of corrections and clears; that the list holds only Open Violations with an Acknowledgement on the same turn and rule; listing and logging once; persistence across restarts; `None` stored when the Violation is gone at dismissal; the `vs` label; the Replay label; and the README and ADR wording.
+  - **Standards:** no documented-standard violation. Judgement calls:
+    - the cause-to-text mapping is duplicated between the API log and the UI;
+    - the cause literal has no named alias;
+    - the `(game_id, turn_index, rule)` key is rebuilt in several places;
+    - `dismiss_lapsed` reconciles fingerprints inside `create_app`;
+    - `violation_fingerprint` is a Middle Man;
+    - the helper name `bump` actually rewinds the rules version;
+    - "lapsed" in code versus "no longer apply" in the docs, with neither in the glossary;
+    - schema 13 creates a table that schema 14 drops.
+- **Fixes after review:** none yet; awaiting the developer.

@@ -1,5 +1,6 @@
 """The local HTTP boundary for manual draft entry."""
 
+import logging
 import os
 from pathlib import Path
 from typing import Literal
@@ -10,6 +11,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from nimbus.engine import (
+    RULES_VERSION,
     acknowledge_violation,
     clear_action,
     correct_action,
@@ -21,11 +23,14 @@ from nimbus.engine import (
     first_selection_prefill,
     game_assignments,
     is_drafted_or_closed,
+    lapsed_acknowledgements,
     next_game_block,
     propose_settings,
     record_entry,
     record_first_selection,
     replay_block,
+    settings_impact,
+    violation_fingerprint,
     void_game,
 )
 from nimbus.local_access import LocalAccess
@@ -35,13 +40,16 @@ from nimbus.models import (
     Fearless,
     Game,
     GameView,
+    LapsedAcknowledgement,
     OverrideReason,
     Player,
     RosterTeam,
     RuleSettings,
     Series,
     SeriesFormat,
+    SeriesPool,
     SeriesView,
+    SettingsImpact,
     Team,
     TeamId,
 )
@@ -72,6 +80,8 @@ class CreateSeries(Request):
     fearless: Fearless | None = None
     patch: str | None = Field(default=None, max_length=100)
     record_type: Literal["official", "scrim"] = "official"
+    # The Series' own Disabled List; omitted, it is copied from the Workspace list.
+    disabled_characters: tuple[str, ...] | None = None
 
 
 class EditSettings(Request):
@@ -80,6 +90,12 @@ class EditSettings(Request):
     series_format: SeriesFormat | None = None
     disabled_characters: tuple[str, ...] | None = None
     rule_settings: RuleSettings | None = None
+
+
+class SettingsPreview(BaseModel):
+    before: SeriesView
+    after: SeriesView
+    impact: SettingsImpact
 
 
 class EditPlayerAssignment(Request):
@@ -207,6 +223,34 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
     except ProfileLoadError as error:
         profile_error = error
 
+    if profile_error is None and store.rules_version() < RULES_VERSION:
+        # After a rules update, summarize every Acknowledgement that no longer
+        # applies, whatever the cause; nothing is rewritten. Each newly listed item
+        # is logged once (ADR-0009, amended 2026-11-29). Wait until every Series'
+        # profile loads.
+        stored = store.list_series()
+        if all(series.profile_id in loaded_profiles for series in stored):
+            lapsed = [
+                item
+                for series in stored
+                for item in lapsed_acknowledgements(
+                    series, loaded_profiles[series.profile_id].catalog
+                )
+            ]
+            causes = {"rules_update": "rules update", "correction": "correction", None: "unknown"}
+            for item in store.record_lapsed(RULES_VERSION, lapsed):
+                logging.getLogger(__name__).warning(
+                    "%s Acknowledgement no longer applies (cause: %s): Series %s, Game %s (%s)%s, "
+                    "turn %s",
+                    item.rule,
+                    causes[item.cause],
+                    item.series_id,
+                    item.game_number,
+                    item.game_id,
+                    " (replay)" if item.replay else "",
+                    item.turn_index + 1,
+                )
+
     profile_root = profile_dir or Path(os.environ.get("NIMBUS_PROFILE_DIR", DEFAULT_PROFILE_DIR))
 
     catalog_paths: dict[str, Path] = {}
@@ -313,6 +357,28 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
         store.save_player(player)
         return player
 
+    @app.get("/api/lapsed-acknowledgements")
+    def get_lapsed() -> list[LapsedAcknowledgement]:
+        return store.list_lapsed()
+
+    @app.post("/api/lapsed-acknowledgements/dismiss")
+    def dismiss_lapsed() -> list[LapsedAcknowledgement]:
+        """Clear the summary, remembering each Violation's fingerprint now, so an
+        item returns after a later rules update only if its Violation changed."""
+        listed = store.list_lapsed()
+        known = {series.id: series for series in store.list_series()}
+        store.dismiss_lapsed(
+            {
+                (item.game_id, item.turn_index, item.rule): violation_fingerprint(
+                    known[item.series_id], item.game_id, item.turn_index, item.rule
+                )
+                if item.series_id in known
+                else item.violation_fingerprint
+                for item in listed
+            }
+        )
+        return []
+
     @app.get("/api/teams")
     def get_teams() -> list[RosterTeam]:
         return store.list_teams()
@@ -370,10 +436,6 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
         store.set_workspace_disabled(profile_id, characters)
         return characters
 
-    @app.get("/api/series/{identifier}/disabled")
-    def get_series_disabled(identifier: str) -> tuple[str, ...]:
-        return read(identifier).rule_snapshot.disabled_characters
-
     def settings_proposal(identifier: str, request: EditSettings) -> Series:
         series = read(identifier)
         profile = profiles()[series.profile_id]
@@ -411,22 +473,44 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
             }
             raise reject(str(error), messages[str(error)]) from None
 
+    def series_pools(series: Series) -> tuple[SeriesPool, ...]:
+        """Every Player of the Series: each Lineup Player, then each Roster Player."""
+        players = {player.id: player for player in store.list_players()}
+        teams: dict[str, TeamId] = {}
+        for game in series.games:
+            for team_id, lineup in game.lineups.items():
+                teams.update({player_id: team_id for player_id in lineup})
+        for player in players.values():
+            for team in series.teams:
+                if team.roster_id is not None and player.current_team_id == team.roster_id:
+                    teams.setdefault(player.id, team.id)
+        return tuple(
+            SeriesPool(
+                player_id=player_id,
+                team_id=team_id,
+                declared=players[player_id].declared_pools.get(series.profile_id, ()),
+            )
+            for player_id, team_id in teams.items()
+            if player_id in players
+        )
+
     @app.post("/api/series/{identifier}/settings-preview")
-    def preview_settings(identifier: str, request: EditSettings) -> dict[str, SeriesView]:
-        return {
-            "before": view(read(identifier)),
-            "after": view(settings_proposal(identifier, request)),
-        }
+    def preview_settings(identifier: str, request: EditSettings) -> SettingsPreview:
+        before = read(identifier)
+        after = settings_proposal(identifier, request)
+        return SettingsPreview(
+            before=view(before),
+            after=view(after),
+            impact=settings_impact(
+                before, after, profiles()[before.profile_id].catalog, series_pools(before)
+            ),
+        )
 
     @app.post("/api/series/{identifier}/settings")
     def edit_settings(identifier: str, request: EditSettings) -> SeriesView:
         updated = settings_proposal(identifier, request)
         store.save_rules(updated)
         return view(updated)
-
-    @app.post("/api/series/{identifier}/disabled")
-    def edit_series_disabled(identifier: str, request: EditPool) -> SeriesView:
-        return edit_settings(identifier, EditSettings(disabled_characters=request.character_ids))
 
     @app.get("/api/series")
     def get_series_list() -> list[SeriesView]:
@@ -453,9 +537,14 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
             raise reject(
                 "unknown_series_format", "Choose a Series Format allowed by the Title profile.", 422
             )
+        disabled = (
+            store.workspace_disabled().get(profile.id, ())
+            if request.disabled_characters is None
+            else checked_disabled(profile.id, request.disabled_characters)
+        )
         snapshot = snapshot.model_copy(
             update={
-                "disabled_characters": store.workspace_disabled().get(profile.id, ()),
+                "disabled_characters": disabled,
                 "draft_order": order,
                 "series_format": request.series_format or snapshot.series_format,
                 "fearless": request.fearless or snapshot.fearless,
@@ -736,7 +825,7 @@ def create_app(data_dir: Path | None = None, profile_dir: Path | None = None) ->
                 "duplicate_character": "This Character already appears in this Game.",
                 "disabled_character": "This Character is on the Series Disabled List.",
                 "fearless_lock": "Fearless Lock: this Character was picked in an earlier Game.",
-                "wasted_ban": "Wasted ban: the opposing Team cannot pick this Character due to a Fearless Lock.",
+                "wasted_ban": "Wasted ban: the opposing Team cannot pick this Character in this Game anyway.",
             }
             raise reject(
                 code,

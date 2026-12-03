@@ -24,6 +24,12 @@ Feature: Disabled Lists and live Character Catalogs
     When the analyst creates a Series
     Then its Disabled List contains Ahri
 
+  Scenario: Setting a Series Disabled List at creation leaves the Workspace list
+    Given Ahri is on the Workspace Disabled List
+    When the analyst creates a Series with only Akali on its Disabled List
+    Then the Series Disabled List contains only Akali
+    And the Workspace Disabled List still contains only Ahri
+
   Scenario: Editing the Workspace Disabled List preserves an existing Series
     Given a Series was created with Ahri on its Disabled List
     When the analyst replaces the Workspace Disabled List with Akali
@@ -39,3 +45,20 @@ Feature: Disabled Lists and live Character Catalogs
     When Ahri is marked Retired in the live Character Catalog
     Then the recorded entry still shows Ahri
     And Ahri is not offered for a new draft entry
+    And Ahri is not Remaining for a Player whose Declared Pool contains it
+
+  Scenario: A deliberate correction can record a Retired Character
+    Given Ahri is marked Retired in the live Character Catalog
+    When the analyst corrects a recorded entry to Ahri
+    Then the correction is recorded
+
+  Scenario Outline: Banning a Disabled Character is a wasted ban
+    Given Ahri is on the Series Disabled List
+    And banning a Fearless-locked Character is set to <setting>
+    When the analyst bans Ahri without an Override
+    Then the ban is <outcome>
+    Examples:
+      | setting | outcome |
+      | reject | rejected as a Game Rule break |
+      | warn | recorded with a notice and no Violation |
+      | allow | recorded silently |

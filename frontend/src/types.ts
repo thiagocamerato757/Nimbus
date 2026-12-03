@@ -25,9 +25,10 @@ export interface Game {
   actions: DraftAction[];
   edit_history: { recorded_at: string; before: DraftAction; after: DraftAction | null }[];
   state: { locks: Record<TeamId, string[]>; available: Record<TeamId, string[]>;
+    disabled_characters: string[]; retired_characters: string[];
     status: 'Drafting' | 'Drafted' | 'Closed' | 'Voided'; result_pending: boolean; missing: string[];
     notices: { turn_index: number; rule: string }[];
-    violations: { carried_from?: { game_id: string; game_number: number; fingerprint: string }[]; turn_index: number; rule: string; status: 'open' | 'acknowledged'; reason: { category: 'official_ruling' | 'profile_mismatch' | 'earlier_entry_wrong' | 'other'; note: string | null } | null }[];
+    violations: { carried_from?: { game_id: string; game_number: number; fingerprint: string }[]; migrated_from?: string; turn_index: number; rule: string; status: 'open' | 'acknowledged'; reason: { category: 'official_ruling' | 'profile_mismatch' | 'earlier_entry_wrong' | 'other'; note: string | null } | null }[];
     profile_update_hints: string[];
     complete: boolean; next_turn: { index: number; team_id: TeamId; kind: Kind } | null };
 }
@@ -38,4 +39,16 @@ export interface Series {
   patch: string | null; record_type: 'official' | 'scrim';
   rule_snapshot: { rule_settings: { banning_locked: 'allow' | 'warn' | 'reject'; same_character_twice: 'allow' | 'reject'; voided_games_count: boolean }; disabled_characters: string[]; sides: string[] | null; sides_coupled: boolean; first_pick_side: string | null; default_first_selection_holder: "none" | "loser" | "winner" | "alternate"; series_format: SeriesFormat; fearless: Fearless; draft_order: { id: string; name: string; turns: Turn[] } };
   games: Game[];
+}
+export interface LapsedAcknowledgement {
+  series_id: string; game_id: string; game_number: number; replay: boolean; turn_index: number; rule: string;
+  reason: { category: 'official_ruling' | 'profile_mismatch' | 'earlier_entry_wrong' | 'other'; note: string | null };
+  cause: 'rules_update' | 'correction' | null; violation_fingerprint: string;
+}
+export interface ImpactViolation { game_id: string; game_number: number; turn_index: number; rule: string; character_id: string | null }
+// Derived by the engine (BS-013); the UI only renders it.
+export interface SettingsImpact {
+  violations_created: ImpactViolation[]; violations_cleared: ImpactViolation[];
+  remaining_changes: { player_id: string; team_id: TeamId; before: string[]; after: string[] }[];
+  progress_before: Series['progress']; progress_after: Series['progress'];
 }

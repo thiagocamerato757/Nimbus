@@ -72,7 +72,7 @@ A Character Pool entered by the coach for a Player of Our Team. It is a fact the
 A Character Pool estimated from a Player's match history, with how often and how recently each Character was played. It is always presented as an estimate.
 
 **Remaining Pool**:
-A Player's Character Pool minus every Character unavailable to their Team for the rest of the Series, through a Fearless Lock or the Disabled List, whoever played it.
+A Player's Character Pool minus every Character unavailable to their Team for the rest of the Series, through a Fearless Lock, the Disabled List or being a Retired Character, whoever played it.
 
 **Available Now**:
 A Player's Remaining Pool minus the current Game's bans and their Team's picks so far, also minus the opponent's picks unless the Series allows mirroring. Mirroring lets opposing Teams each pick a Character once; it never lets one Team pick that Character twice.
@@ -193,6 +193,10 @@ A condition recorded draft data must always satisfy to make sense at all. It can
 A restriction on Draft Actions that comes from the Series' rule settings, such as a Fearless Lock or its Disabled List. It can be overridden by the analyst.
 _Avoid_: Constraint, invariant
 
+**Wasted Ban**:
+A ban of a Character the opponent cannot pick in this Game anyway. Its cause is either unavailability for the rest of the Series (a Fearless Lock on the opponent, or the Disabled List) or, only when the Series allows mirroring, an earlier entry in this Game (the Character already banned, or already picked by the opponent). Without mirroring, a Character repeated in this Game is a duplicate instead, and a repeated ban with a Series-wide cause is both. Retirement is never a cause. A Wasted Ban follows the Series' setting for banning a Fearless-locked Character.
+_Avoid_: Locked ban (only one of its causes)
+
 **Override**:
 The analyst's deliberate recording of a Draft Action that breaks a Game Rule, with a reason.
 
@@ -241,11 +245,11 @@ Every Character in a Title, including Retired ones.
 _Avoid_: Roster
 
 **Retired Character**:
-A Character permanently withdrawn from a Title. Past records still show it, but it is not offered for new entries.
+A Character permanently withdrawn from a Title. Past records still show it, but it is not offered for new entries and is not Remaining. A deliberate correction can still record it.
 _Avoid_: Removed, deleted
 
 **Disabled Character**:
-A Character temporarily barred from one Series, as when a league switches off a new or bugged one. Picking or banning it breaks a Game Rule.
+A Character temporarily barred from one Series, as when a league switches off a new or bugged one. Picking it breaks a Game Rule; banning it is a Wasted Ban.
 _Avoid_: Retired
 
 **Disabled List**:
